@@ -9,6 +9,11 @@
    충격 크기는 그 요인의 과거 30일 변화 폭 1σ(·2σ). 베타의 95% 신뢰구간이 0을 포함하면 "방향 불확실".
    기준금리·소비자물가는 베타가 없어(정책·월별 지표) 영향 크기를 내지 않는다.
 같은 입력·seed면 같은 결과다. 기본 결과와 시나리오는 같은 경로를 옮긴 것이라 차이가 순수한 충격 효과다.
+
+**단순 기준선으로 대체:** GARCH 파라미터를 쓸 수 없으면(지속성 1에 붙은 nonstationary 등 수렴 실패, 이력 부족 250개 미만,
+파라미터 없음) 최근 63거래일 수익률의 표준편차를 고정한 정규분포로 경로를 만든다(model_id baseline_vol63).
+평가(#126, T1 100종목)에서 범위 정확도가 GARCH와 같았던 방식이다. 최근 64거래일(거래정지일 제외) 중 수익률이
+55개 미만이면 그때만 거절한다. 데이터 에이전트의 3개월 변동성(get_derived_snapshot volatility_3m)과 같은 조건이다.
 """
 from __future__ import annotations
 
@@ -38,7 +43,13 @@ NO_BETA = {"BASE_RATE_KR": "기준금리는 계단식 정책 변수라 30일 베
 
 
 class InsufficientHistoryError(Exception):
-    """그 기준일에 쓸 수 있는 정상 파라미터가 없다(계약 error_code insufficient_history)."""
+    """GARCH 파라미터도 없고 대체 기준선에 쓸 수익률도 모자라다(계약 error_code insufficient_history)."""
+
+
+GARCH_MODEL_ID = "gjr_garch_fhs_v1"
+BASELINE_MODEL_ID = "baseline_vol63"
+BASELINE_WINDOW = 63            # 대체 기준선 변동성 창(거래일). 평가(#125)의 기준선과 같다
+BASELINE_MIN_RETURNS = 55       # 창 안 수익률이 이보다 적으면 거절(volatility_3m과 같은 조건, #122)
 
 
 # ---------------------------------------------------------------------------
@@ -53,28 +64,42 @@ def load_engine_inputs(ticker: str, as_of: str) -> dict:
         sim = connection.execute(
             "select as_of, status, params_json from sim_params where ticker = %s and as_of <= %s::date "
             "order by as_of desc limit 1", (ticker, as_of)).fetchone()
-        if sim is None:
-            raise InsufficientHistoryError(f"{ticker}: {as_of} 이전 시뮬레이션 파라미터가 없습니다")
-        fit_as_of, status, params = sim
-        if status != "ok":
-            raise InsufficientHistoryError(f"{ticker}: {fit_as_of} 파라미터 상태가 {status}입니다")
-        # 적합일 종가부터 기준일까지(거래정지일 제외, sim_loader와 같은 규칙)
-        closes = connection.execute(
-            "select trade_date, close from price_data where ticker = %s and volume > 0 "
-            "and trade_date >= %s and trade_date <= %s::date order by trade_date",
-            (ticker, fit_as_of, as_of)).fetchall()
+        garch_ok = sim is not None and sim[1] == "ok"
+        if garch_ok:
+            fit_as_of, _, params = sim
+            # 적합일 종가부터 기준일까지(거래정지일 제외, sim_loader와 같은 규칙)
+            closes = connection.execute(
+                "select trade_date, close from price_data where ticker = %s and volume > 0 "
+                "and trade_date >= %s and trade_date <= %s::date order by trade_date",
+                (ticker, fit_as_of, as_of)).fetchall()
+        else:
+            # 대체 기준선: 기준일까지 최근 64거래일 종가(수익률 63개)
+            closes = connection.execute(
+                "select trade_date, close from (select trade_date, close from price_data where ticker = %s "
+                "and volume > 0 and trade_date <= %s::date order by trade_date desc limit %s) recent "
+                "order by trade_date", (ticker, as_of, BASELINE_WINDOW + 1)).fetchall()
         sens_as_of = connection.execute(
             "select max(as_of) from sensitivities where ticker = %s and as_of <= %s::date", (ticker, as_of)).fetchone()[0]
         sens = connection.execute(
             "select factor, method, beta, ci_low, ci_high, direction_uncertain, factor_sigma from sensitivities "
             "where ticker = %s and as_of = %s", (ticker, sens_as_of)).fetchall() if sens_as_of else []
     if not closes:
-        raise InsufficientHistoryError(f"{ticker}: {fit_as_of}–{as_of} 시세가 없습니다")
+        raise InsufficientHistoryError(f"{ticker}: {as_of}까지 시세가 없습니다")
     values = np.array([float(c) for _, c in closes])
+    returns = (np.diff(np.log(values)) * 100) if len(values) > 1 else np.array([])
+    if not garch_ok:
+        reason = "no_params" if sim is None else (sim[2] or {}).get("status_reason") or sim[1]
+        if len(returns) < BASELINE_MIN_RETURNS:
+            raise InsufficientHistoryError(
+                f"{ticker}: GARCH 파라미터를 쓸 수 없고({reason}) 최근 수익률이 {len(returns)}개뿐입니다"
+                f"(대체 기준선은 {BASELINE_MIN_RETURNS}개 이상)")
     return {
-        "params": params,
-        "params_as_of": fit_as_of.isoformat(),
-        "returns_since_fit": (np.diff(np.log(values)) * 100) if len(values) > 1 else np.array([]),
+        "mode": "garch" if garch_ok else "baseline",
+        "fallback_reason": None if garch_ok else reason,
+        "params": params if garch_ok else None,
+        "params_as_of": fit_as_of.isoformat() if garch_ok else (sim[0].isoformat() if sim else None),
+        "returns_since_fit": returns if garch_ok else np.array([]),
+        "baseline_returns": None if garch_ok else returns,
         "current_price": float(values[-1]),
         "price_as_of": closes[-1][0].isoformat(),
         "sensitivities": {(f, m): {"beta": float(b), "ci_low": float(lo), "ci_high": float(hi),
@@ -94,6 +119,12 @@ def simulate_cumulative(params: dict, returns_since_fit, horizon: int = HORIZON,
 
     rolled = {**params, "next_variance": roll_forward_variance(params, returns_since_fit)}
     return simulate_paths(rolled, horizon=horizon, n_paths=n_paths, seed=seed)
+
+
+def simulate_baseline(returns, horizon: int = HORIZON, n_paths: int = N_PATHS, seed: int = SEED) -> np.ndarray:
+    """대체 기준선: 최근 수익률 표준편차를 고정한 정규분포를 하루씩 이어 붙인 경로(평균 0, % 로그)."""
+    sigma = float(np.std(np.asarray(returns, dtype=float)[-BASELINE_WINDOW:], ddof=1))
+    return np.random.default_rng(seed).normal(0.0, sigma, size=(n_paths, horizon)).cumsum(axis=1)
 
 
 def to_price_paths(cumulative: np.ndarray, current_price: float) -> np.ndarray:
@@ -171,15 +202,24 @@ def run_monte_carlo(
     """기본 결과와 시나리오(what-if). inputs를 넘기면 DB를 읽지 않는다(테스트)."""
     inputs = inputs or load_engine_inputs(ticker, as_of)
     current_price = inputs["current_price"]
-    cumulative = simulate_cumulative(inputs["params"], inputs["returns_since_fit"], horizon, n_paths, seed)
+    garch = inputs.get("mode", "garch") == "garch"
+    if garch:
+        cumulative = simulate_cumulative(inputs["params"], inputs["returns_since_fit"], horizon, n_paths, seed)
+    else:
+        logger.info("%s: GARCH 파라미터를 쓸 수 없어(%s) 단순 기준선으로 계산", ticker, inputs.get("fallback_reason"))
+        cumulative = simulate_baseline(inputs["baseline_returns"], horizon, n_paths, seed)
     base = summarize_paths(to_price_paths(cumulative, current_price), current_price)
-    params = inputs["params"]
+    params = inputs["params"] or {}
     result = {
         "current_price": current_price,
         "base": base,
         "what_if": [],
         "model": {
-            "model_id": "gjr_garch_fhs_v1", "seed": seed, "n_paths": n_paths, "horizon_days": horizon,
+            "model_id": GARCH_MODEL_ID if garch else BASELINE_MODEL_ID,
+            "fallback_reason": None if garch else inputs.get("fallback_reason"),
+            "method_note": None if garch else (
+                f"GARCH 파라미터를 쓸 수 없어 최근 {BASELINE_WINDOW}거래일 변동성을 고정한 단순 방식으로 계산"),
+            "seed": seed, "n_paths": n_paths, "horizon_days": horizon,
             "params_as_of": inputs["params_as_of"], "price_as_of": inputs["price_as_of"],
             "sensitivities_as_of": inputs["sensitivities_as_of"],
             # 시뮬레이션 변동성(GARCH, 연율): 30일 경로 끝 수익률 표준편차 × √(252/30)

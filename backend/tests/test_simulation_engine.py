@@ -72,33 +72,82 @@ def test_summary_risk_metrics_and_representative_paths_with_any_path_count():
     assert base["percentile_paths"]["p50"][0] == pytest.approx(100000.0)
 
 
-def test_missing_or_bad_params_are_refused(monkeypatch):
-    class Conn:
-        def __init__(self, row):
-            self.row = row
+def test_no_params_and_no_prices_is_refused(monkeypatch):
+    import crawling.db.postgres as pg
+    # 파라미터도 없고 시세도 없으면 거절
+    monkeypatch.setattr(pg, "connect", lambda: _FakeDB(None, []))
+    with pytest.raises(mc.InsufficientHistoryError, match="시세가 없습니다"):
+        mc.load_engine_inputs("005930", "2026-11-25")
 
-        def __enter__(self):
-            return self
 
-        def __exit__(self, *exc):
-            return False
+# ---- 단순 기준선으로 대체 (GARCH 파라미터를 쓸 수 없을 때) ----
 
-        def execute(self, sql, params=None):
-            row = self.row
+class _FakeDB:
+    """sim_params 한 행과 최근 종가 목록을 돌려주는 가짜 연결."""
 
-            class R:
-                def fetchone(self):
-                    return row
+    def __init__(self, sim, closes):
+        self.sim, self.closes = sim, closes
 
-                def fetchall(self):
-                    return []
-            return R()
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def execute(self, sql, params=None):
+        outer = self
+
+        class R:
+            def fetchone(self):
+                if "from sim_params" in sql:
+                    return outer.sim
+                return (None,)   # sensitivities 기준일 없음
+
+            def fetchall(self):
+                return outer.closes if "from price_data" in sql else []
+        return R()
+
+
+def _closes(n):
+    from datetime import date, timedelta
+    rng = np.random.default_rng(3)
+    prices = 100 * np.exp(np.cumsum(rng.normal(0, 0.02, n)))
+    return [(date(2026, 1, 1) + timedelta(days=i), float(p)) for i, p in enumerate(prices)]
+
+
+def test_nonstationary_params_fall_back_to_baseline(monkeypatch):
+    from datetime import date
 
     import crawling.db.postgres as pg
-    monkeypatch.setattr(pg, "connect", lambda: Conn(None))
-    with pytest.raises(mc.InsufficientHistoryError, match="파라미터가 없습니다"):
-        mc.load_engine_inputs("005930", "2026-11-25")
-    from datetime import date
-    monkeypatch.setattr(pg, "connect", lambda: Conn((date(2026, 11, 23), "not_converged", {})))
-    with pytest.raises(mc.InsufficientHistoryError, match="not_converged"):
-        mc.load_engine_inputs("005930", "2026-11-25")
+    sim = (date(2026, 11, 23), "not_converged", {"status_reason": "nonstationary"})
+    monkeypatch.setattr(pg, "connect", lambda: _FakeDB(sim, _closes(64)))
+    inputs = mc.load_engine_inputs("373220", "2026-11-25")
+    assert (inputs["mode"], inputs["fallback_reason"], len(inputs["baseline_returns"])) == ("baseline", "nonstationary", 63)
+
+    r = mc.run_monte_carlo("373220", "2026-11-25", inputs=inputs, n_paths=3000,
+                           risk_factors=[{"variable": "USD_KRW", "direction": "up"}])
+    assert r["model"]["model_id"] == mc.BASELINE_MODEL_ID and r["model"]["fallback_reason"] == "nonstationary"
+    assert "단순 방식" in r["model"]["method_note"]
+    # 기준선 30일 표준편차 ≈ 하루 σ × √30
+    sigma = float(np.std(inputs["baseline_returns"], ddof=1))
+    cum = mc.simulate_baseline(inputs["baseline_returns"], n_paths=20000)
+    assert np.std(cum[:, -1]) == pytest.approx(sigma * np.sqrt(30), rel=0.03)
+    assert r["what_if"][0]["impact_pct"] is None   # 이 가짜 DB에는 민감도가 없음
+
+
+def test_short_history_uses_baseline_and_under_55_returns_is_refused(monkeypatch):
+    import crawling.db.postgres as pg
+    monkeypatch.setattr(pg, "connect", lambda: _FakeDB(None, _closes(56)))   # 파라미터 없음, 수익률 55개
+    assert mc.load_engine_inputs("0126Z0", "2026-11-25")["fallback_reason"] == "no_params"
+    monkeypatch.setattr(pg, "connect", lambda: _FakeDB(None, _closes(55)))   # 수익률 54개
+    with pytest.raises(mc.InsufficientHistoryError, match="54개뿐"):
+        mc.load_engine_inputs("0126Z0", "2026-11-25")
+
+
+def test_scenario_also_applies_to_baseline_paths():
+    inputs = {**_inputs(), "mode": "baseline", "fallback_reason": "nonstationary", "params": None,
+              "baseline_returns": np.random.default_rng(1).normal(0, 2, 63)}
+    r = mc.run_monte_carlo("373220", "2026-11-25", inputs=inputs, n_paths=2000,
+                           risk_factors=[{"variable": "USD_KRW", "direction": "up"}])
+    assert r["what_if"][0]["impact_log_pct"] == pytest.approx(2.0) and r["what_if"][0]["impact_pct"] > 0
+

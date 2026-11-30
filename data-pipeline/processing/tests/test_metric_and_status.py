@@ -490,3 +490,11 @@ def test_pbr_is_not_checked_for_loss(monkeypatch):
 
     assert get_metric("051910", "pbr", "2026-11-24")["reason"] == "no_value"
     assert len(connection.queries) == 1
+
+
+def test_simulation_ready_also_counts_baseline_fallback():
+    # GARCH 파라미터가 비정상이어도 최근 수익률 55개 이상이면 시뮬레이션이 단순 기준선으로 대체한다
+    from processing.functions.get_available_data_status import STATUS_QUERY
+
+    assert "coalesce(sim.ok, false) or recent_prices.n - 1 >= 55" in STATUS_QUERY
+    assert "limit 64" in STATUS_QUERY

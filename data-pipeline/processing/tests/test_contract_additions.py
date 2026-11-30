@@ -80,7 +80,10 @@ DERIVED_SNAPSHOT = {
                           "disclosed_at": "2026-11-14", "as_of": None, "basis": "…", "reason": None},
     "flow": {"foreign_net_buy_5d": 10, "foreign_net_buy_20d": 50, "inst_net_buy_20d": 5,
              "foreign_net_buy_20d_pct_mcap": 0.01, "short_volume_ratio_20d": 3.0, "short_balance_ratio": 0.5,
-             "short_balance_as_of": "2026-11-05", "as_of": "2026-11-07", "basis": "…", "reason": None},
+             "short_balance_as_of": "2026-11-05", "as_of": "2026-11-07",
+             "basis": ("순매수 금액(원)은 최근 5·20거래일 합계, pct_mcap은 20일 합계 ÷ 최근 시가총액(%). "
+                       "공매도 비중(short_volume_ratio_20d)은 20거래일 평균, 잔고 비중(short_balance_ratio)은 공개 지연 반영"),
+             "reason": None},
 }
 
 
@@ -590,6 +593,8 @@ def test_derived_blocks_by_agenda_drop_values_already_in_metrics(recorded):
     assert block["foreign_net_buy_5d"] == 10 and block["foreign_net_buy_20d_pct_mcap"] == 0.01
     assert not {"foreign_net_buy_20d", "inst_net_buy_20d", "short_volume_ratio_20d", "short_balance_ratio",
                 "short_balance_as_of"} & set(block)
+    # 설명에서도 뺀 값(공매도)의 문장은 없고, 남은 값(순매수·pct_mcap)의 문장은 남는다(#133 리뷰)
+    assert "short_volume_ratio_20d" not in block["basis"] and "pct_mcap" in block["basis"]
     assert "price_trend" in risk and "valuation" not in risk
     # fundamental_trend 블록 기준일은 공시 접수일, operating_margin은 growth metrics에 있어 뺀다
     growth = get_agent_context("005930", "debate", intent="growth", as_of="2026-11-10")["fundamental_trend"]

@@ -1,8 +1,9 @@
 import json
 import logging
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, timedelta
 from pathlib import Path
-from typing import Optional
+from typing import Callable, Optional
 from processing.interfaces import BaseRelationalDB, BaseEmbeddingModel, BaseVectorDB
 
 logger = logging.getLogger(__name__)
@@ -30,16 +31,21 @@ AGENDA_METRICS = {
     "shareholder_return": ["dividend_yield", "dps", "eps", "close"],
     "macro": [],
 }
-# 토론 아젠다별 블록(#84, 데이터 에이전트 기획서 4-2절). valuation·fundamental_trend·price_trend·flow 블록은
-# get_derived_snapshot 실패 처리(#88)가 들어간 뒤 더한다
+# 토론 아젠다별 블록(#84, 데이터 에이전트 기획서 4-2절)
 AGENDA_BLOCKS = {
-    "valuation": ["target_price", "financials"],
-    "growth": ["financials"],
-    "risk": ["disclosures"],
-    "flow": [],
+    "valuation": ["valuation", "target_price", "financials", "price_trend"],
+    "growth": ["fundamental_trend", "financials"],
+    "risk": ["price_trend", "disclosures"],
+    "flow": ["flow"],
     "shareholder_return": ["disclosures"],
     "macro": ["macro", "index", "sensitivities"],
 }
+# 계산 근거 블록: get_derived_snapshot을 묶음당 한 번 불러 아젠다에 필요한 묶음만 꺼낸다.
+# 그 아젠다의 metrics에 이미 있는 값(예: flow의 20일 순매수·공매도, valuation의 per·pbr)은 블록에서 뺀다.
+# 같은 숫자를 두 곳에서 보면 토론이 어느 쪽을 인용할지 갈리고, 숫자 치환은 metrics(get_metric)로 하기 때문이다
+DERIVED_BLOCKS = ("valuation", "fundamental_trend", "price_trend", "flow")
+# 지표에서 빼면 함께 의미를 잃는 칸(공매도 잔고 비중을 빼면 그 기준일도 뺀다)
+DERIVED_COMPANION_KEYS = {"short_balance_ratio": ("short_balance_as_of",)}
 FINANCIAL_QUARTERS = 8
 OPINION_LIMIT = 10           # 목표가 블록의 최근 의견 수
 RECENT_OPINION_DAYS = 90     # 컨센서스 의견 중 "최근"으로 세는 기간(오래된 의견 비중 표시, #110 리뷰)
@@ -56,6 +62,20 @@ MACRO_LOOKBACK_DAYS = 430    # 13개월을 덮도록 넉넉히 읽고 지표마�
 
 # 트렌드 리포트 문서 후보 수(종류마다). 받는 쪽이 문서당 2조각·리포트 5·뉴스 4개로 줄이므로 넉넉히 준다(#69 리뷰)
 TREND_REPORT_TOP_K = 15
+# 묶음 안 조회를 동시에 몇 개까지 돌릴지(#71 R12, 트렌드 리포트 10초 목표). 조회마다 DB 연결을 따로 열므로,
+# 토론이 아젠다 묶음을 병렬로 부를 때 연결 수가 아젠다 수 × 이 값까지 늘 수 있다
+MAX_PARALLEL = 6
+
+
+def run_parallel(tasks: dict[str, Callable]) -> dict:
+    """서로 기다리지 않는 조회들을 스레드로 동시에 돌린다. 결과 순서는 tasks 순서 그대로.
+    조회는 저마다 DB 연결·HTTP 요청을 따로 열고 실패를 스스로 처리하므로 공유 상태가 없다.
+    예외는 순차 실행 때처럼 그대로 올라간다(다른 조회는 끝날 때까지 기다린 뒤)."""
+    if len(tasks) <= 1:
+        return {key: task() for key, task in tasks.items()}
+    with ThreadPoolExecutor(max_workers=min(MAX_PARALLEL, len(tasks))) as pool:
+        futures = {key: pool.submit(task) for key, task in tasks.items()}
+        return {key: future.result() for key, future in futures.items()}
 
 
 def get_agent_context(
@@ -82,7 +102,8 @@ def get_agent_context(
     relational_db·embedding_model·vector_db 인자는 기존 호출을 깨지 않으려고 받기만 한다(없어도 된다).
     as_of(YYYY-MM-DD)를 주면 묶음 안의 모든 조회(목표가·시세·매크로·문서 검색)가 그날까지 알 수 있던 값만 쓴다.
     없으면 오늘(KST)이다. 과거 날짜로 만들어도 그 뒤 문서·목표가가 섞이지 않게 하려는 것이다(#69 리뷰).
-    단, data_status(와 그것으로 정하는 data_tier)는 as_of와 상관없이 지금 기준이다(과거 시점 계산은 아직 없음, #84).
+    data_tier도 as_of가 오늘보다 이르면 그날까지 게시된 문서 수로 정한다(#84). 이때는 넘겨받은 data_status를 쓰지 않고
+    한 번 더 센다(종목당 약 0.3초). 오늘 기준이면 지금처럼 data_status(없으면 새로 조회)를 쓴다.
     trend_report 문서 검색은 종류마다 TREND_REPORT_TOP_K개를 돌려준다. 받는 쪽이 문서당 조각 수를 줄여 고르기 때문이다.
     debate에 intent를 주면 문서 검색에 아젠다 설정(processing/config/agenda_search_terms.json)을 쓴다(#84).
     키워드 검색(BM25)은 질문 + 키워드, 의미 검색은 질문만이고, 질문이 없으면(버튼 경로) 둘 다 키워드로 검색한다.
@@ -92,11 +113,14 @@ def get_agent_context(
     지표 이름(name)을 붙인다. 지표는 DB 연결 하나로 한 번에 계산한다(get_metrics).
     debate에 intent를 주면 아젠다 블록(AGENDA_BLOCKS)도 최상위 키로 준다: financials(최근 8분기), disclosures(리스크 90일,
     주주환원 1년 주주환원 공시만, 각 10건), macro(지표별 일별 60개·월별 13개월), index(코스피·코스닥 60거래일),
-    sensitivities(시장 효과를 뺀 값). 블록마다 근거 ID(chunk_id, block:{종목}:{블록}:{블록 기준일})와 as_of·source가 있고,
+    sensitivities(시장 효과를 뺀 값), 계산 근거 valuation·fundamental_trend·price_trend·flow(get_derived_snapshot 묶음,
+    그 아젠다 metrics에 있는 값은 뺌). 블록마다 근거 ID(chunk_id, block:{종목}:{블록}:{블록 기준일})와 as_of·source가 있고,
     조회 실패는 error, 값 없음은 reason="no_data"다. valuation은 target_price(컨센서스·상승여력·개정 수·최근 의견 10건)도 준다.
     이때는 목표가 전체 이력(target_prices)과 매크로 전체 이력(macro_data, 약 180만 자)을 넣지 않는다.
     아젠다 문서 검색이 0건이면 다른 문서 종류(리포트 → 뉴스 → 공시)로 한 번 더 찾고 widened=true로 표시한다.
     매크로 문서는 document_chunks에 없어서(0건) 검색하지 않는다. 매크로는 macro_data(정형 값)를 쓴다.
+    묶음 안의 조회(지표·블록·문서 종류별 검색·데이터 상태)는 서로 기다리지 않으므로 동시에 돌린다(MAX_PARALLEL, #71 R12).
+    목표가 블록은 지표의 종가를, 매크로 블록은 민감도를 쓰므로 그 조회만 끝나기를 기다린다.
     """
     from processing.enums import AgendaId
     from processing.functions.get_target_price_data import get_target_price_data
@@ -114,39 +138,45 @@ def get_agent_context(
         return search_documents(query=query, ticker=ticker, document_type=document_type, top_k=top_k,
                                 as_of=as_of, embedding_model=embedding_model, vector_db=vector_db)
 
+    target_prices = lambda: get_target_price_data(ticker=ticker, as_of=as_of, relational_db=relational_db)  # noqa: E731
+    price_data = lambda: get_price_data(ticker=ticker, as_of=as_of, relational_db=relational_db)  # noqa: E731
+    macro_data = lambda: get_macro_data(as_of=as_of, relational_db=relational_db)  # noqa: E731
+    # 데이터 상태(data_tier)도 다른 조회와 함께 돌린다. 결과에 넣는 자리는 그대로 맨 뒤
+    tier_task = {"_tier": lambda: _data_tier(ticker, data_status, as_of)}
+
     if agent_type == "trend_report":
-        result = {
-            "ticker":        ticker,
-            "agent_type":    agent_type,
-            "target_prices": get_target_price_data(ticker=ticker, as_of=as_of, relational_db=relational_db),
-            "price_data":    get_price_data(ticker=ticker, as_of=as_of, relational_db=relational_db),
-            "macro_data":    get_macro_data(as_of=as_of, relational_db=relational_db),
-        }
+        tasks = {"target_prices": target_prices, "price_data": price_data, "macro_data": macro_data}
         if query:
-            result["report_documents"] = documents("report", TREND_REPORT_TOP_K)
-            result["news_documents"] = documents("news", TREND_REPORT_TOP_K)
+            tasks["report_documents"] = lambda: documents("report", TREND_REPORT_TOP_K)
+            tasks["news_documents"] = lambda: documents("news", TREND_REPORT_TOP_K)
+        fetched = run_parallel({**tasks, **tier_task})
+        result = {"ticker": ticker, "agent_type": agent_type, **{key: fetched[key] for key in tasks}}
 
     elif agent_type == "debate":
         result = {"ticker": ticker, "agent_type": agent_type}
         if intent:
-            # 아젠다 묶음에는 목표가 전체 이력·매크로 전체 이력 대신 그 아젠다의 블록만 준다
-            result["metrics"] = _agenda_metrics(ticker, intent, as_of)
-            result.update(_agenda_blocks(ticker, intent, as_of, result["metrics"]))
-            result["documents"] = _agenda_documents(search_documents, ticker, intent, query, as_of)
+            # 아젠다 묶음에는 목표가 전체 이력·매크로 전체 이력 대신 그 아젠다의 블록만 준다.
+            # 지표·문서·상태를 먼저 띄우고, 블록은 지표 결과(목표가 상승여력의 종가)를 필요할 때 기다린다
+            with ThreadPoolExecutor(max_workers=3) as pool:
+                metrics_future = pool.submit(_agenda_metrics, ticker, intent, as_of)
+                documents_future = pool.submit(_agenda_documents, search_documents, ticker, intent, query, as_of)
+                tier_future = pool.submit(tier_task["_tier"])
+                blocks = _agenda_blocks(ticker, intent, as_of, metrics_future.result)
+                result["metrics"] = metrics_future.result()
+                result.update(blocks)
+                result["documents"] = documents_future.result()
+                fetched = {"_tier": tier_future.result()}
         else:
-            result["target_prices"] = get_target_price_data(ticker=ticker, as_of=as_of, relational_db=relational_db)
-            result["macro_data"] = get_macro_data(as_of=as_of, relational_db=relational_db)
-        if not intent and query:
-            result["documents"] = documents(None, 5)
+            tasks = {"target_prices": target_prices, "macro_data": macro_data}
+            if query:
+                tasks["documents"] = lambda: documents(None, 5)
+            fetched = run_parallel({**tasks, **tier_task})
+            result.update({key: fetched[key] for key in tasks})
 
     elif agent_type == "simulation":
-        result = {
-            "ticker":        ticker,
-            "agent_type":    agent_type,
-            "target_prices": get_target_price_data(ticker=ticker, as_of=as_of, relational_db=relational_db),
-            "price_data":    get_price_data(ticker=ticker, as_of=as_of, relational_db=relational_db),
-            "macro_data":    get_macro_data(as_of=as_of, relational_db=relational_db),
-        }
+        tasks = {"target_prices": target_prices, "price_data": price_data, "macro_data": macro_data}
+        fetched = run_parallel({**tasks, **tier_task})
+        result = {"ticker": ticker, "agent_type": agent_type, **{key: fetched[key] for key in tasks}}
 
     else:
         logger.warning(f"알 수 없는 agent_type: {agent_type}")
@@ -155,23 +185,30 @@ def get_agent_context(
             "agent_type": agent_type,
             "error":      f"지원하지 않는 agent_type: {agent_type}",
         }
+        fetched = run_parallel(tier_task)
 
     result["intent"] = intent
     result["as_of"] = as_of
-    tier = _data_tier(ticker, data_status)
+    tier = fetched["_tier"]
     result["data_tier"] = tier["data_tier"]
     if "error" in tier:
         result.setdefault("error", tier["error"])  # agent_type 오류가 있으면 그것을 남긴다
     return result
 
 
-def _data_tier(ticker: str, data_status: Optional[dict]) -> dict:
+def _data_tier(ticker: str, data_status: Optional[dict], as_of: Optional[str] = None) -> dict:
+    """근거 종류. as_of가 오늘(KST)보다 이르면 그날까지 게시된 문서로 센다(#84): 과거 날짜로 토론을 재현할 때
+    그 뒤에 들어온 리포트로 data_tier가 report가 되지 않게. 이때는 넘겨받은 data_status(지금 기준)를 쓰지 않는다."""
+    from crawling.config.clock import today_kst
     from processing.enums import data_tier_for
-    from processing.functions.get_available_data_status import get_available_data_status
+    from processing.functions.get_available_data_status import get_available_data_status, tier_counts_as_of
 
-    status = data_status if data_status is not None else get_available_data_status(ticker)
-    if status.get("ticker") not in (None, ticker):
-        raise ValueError(f"data_status가 다른 종목({status.get('ticker')})의 결과입니다")
+    if data_status is not None and data_status.get("ticker") not in (None, ticker):
+        raise ValueError(f"data_status가 다른 종목({data_status.get('ticker')})의 결과입니다")
+    if as_of is not None and as_of < today_kst().isoformat():
+        status = tier_counts_as_of(ticker, as_of)
+    else:
+        status = data_status if data_status is not None else get_available_data_status(ticker)
     if status.get("error"):
         return {"data_tier": None, "error": status["error"]}
     tier = data_tier_for(
@@ -192,9 +229,14 @@ def _agenda_documents(search_documents, ticker: str, intent: str, query: Optiona
     semantic, keyword = (query, f"{query} {terms}") if query else (terms, terms)
     quotas = _quotas(DEBATE_TOP_K, len(types))
     found, modes, failed = {}, [], []
-    for document_type, quota in zip(types, quotas):
-        searched = search_documents(query=semantic, keyword_query=keyword, ticker=ticker, document_type=document_type,
-                                    top_k=quota * OVERSAMPLE, as_of=as_of)
+    # 문서 종류마다 따로 찾는 검색은 서로 기다리지 않으므로 동시에 돌린다(결과는 종류 순서대로 모은다)
+    searches = run_parallel({
+        document_type: (lambda document_type=document_type, quota=quota: search_documents(
+            query=semantic, keyword_query=keyword, ticker=ticker, document_type=document_type,
+            top_k=quota * OVERSAMPLE, as_of=as_of))
+        for document_type, quota in zip(types, quotas)
+    })
+    for document_type, searched in searches.items():
         if searched.get("reason"):
             failed.append(document_type)
         else:
@@ -289,21 +331,66 @@ def pick_diverse(found: dict[str, list[dict]], quotas: dict[str, int], total: in
 # ---------------------------------------------------------------------------
 # 아젠다 블록 (#84 ②)
 
-def _agenda_blocks(ticker: str, intent: str, as_of: str, metrics: Optional[list] = None) -> dict:
-    """아젠다 블록들. 블록 하나가 실패해도 나머지는 준다. metrics는 같은 묶음의 지표(목표가 상승여력의 종가)."""
+def _agenda_blocks(ticker: str, intent: str, as_of: str, metrics=None) -> dict:
+    """아젠다 블록들. 블록 하나가 실패해도 나머지는 준다. metrics는 같은 묶음의 지표(목표가 상승여력의 종가)이고,
+    목록이나 목록을 돌려주는 함수(다른 스레드에서 계산 중인 지표의 future.result)를 받는다.
+    블록은 동시에 만든다. 매크로 블록은 민감도 결과를 쓰므로 민감도 조회는 한 번만 하고 그것을 기다린다."""
     names = AGENDA_BLOCKS[intent]
     if not names:
         return {}
-    sensitivities = _sensitivities_block(ticker, as_of) if "sensitivities" in names or "macro" in names else None
+    metrics_of = metrics if callable(metrics) else (lambda: metrics)
+    # 여러 블록이 같이 쓰는 조회(민감도, 계산 근거)는 한 번만 띄우고 필요한 블록이 기다린다
+    shared = {}
+    if "sensitivities" in names or "macro" in names:
+        shared["sensitivities"] = lambda: _sensitivities_block(ticker, as_of)
+    if any(name in DERIVED_BLOCKS for name in names):
+        shared["derived"] = lambda: _derived_snapshot(ticker, as_of)
+    if not shared:
+        return _build_blocks(ticker, intent, as_of, names, metrics_of, lambda: None, lambda: None)
+    with ThreadPoolExecutor(max_workers=len(shared)) as pool:
+        futures = {key: pool.submit(task) for key, task in shared.items()}
+        none = lambda: None  # noqa: E731
+        return _build_blocks(ticker, intent, as_of, names, metrics_of,
+                             futures["sensitivities"].result if "sensitivities" in futures else none,
+                             futures["derived"].result if "derived" in futures else none)
+
+
+def _build_blocks(ticker, intent, as_of, names, metrics_of, sensitivities_of, derived_of) -> dict:
     builders = {
-        "target_price": lambda: _target_price_block(ticker, as_of, metrics or []),
+        **{name: (lambda name=name: _derived_block(ticker, name, intent, derived_of())) for name in DERIVED_BLOCKS},
+        "target_price": lambda: _target_price_block(ticker, as_of, metrics_of() or []),
         "financials": lambda: _financials_block(ticker, as_of),
         "disclosures": lambda: _disclosures_block(ticker, intent, as_of),
-        "macro": lambda: _macro_block(ticker, as_of, sensitivities),
+        "macro": lambda: _macro_block(ticker, as_of, sensitivities_of()),
         "index": lambda: _index_block(ticker, as_of),
-        "sensitivities": lambda: sensitivities,
+        "sensitivities": sensitivities_of,
     }
-    return {name: builders[name]() for name in names}
+    return run_parallel({name: builders[name] for name in names})
+
+
+def _derived_snapshot(ticker: str, as_of: str) -> dict:
+    from processing.functions.get_derived_snapshot import get_derived_snapshot
+
+    return get_derived_snapshot(ticker, as_of)
+
+
+def _derived_block(ticker: str, name: str, intent: str, snapshot: dict) -> dict:
+    """계산 근거 블록 하나. 블록 기준일은 그 묶음이 실제로 쓴 데이터의 날짜(묶음의 as_of).
+    조회 실패(snapshot_unavailable, query_failed)는 error, 값이 없으면(no_data) reason="no_data"."""
+    source = "get_derived_snapshot"
+    if snapshot.get("error") and snapshot["error"] != "unknown_ticker":
+        return _block(ticker, name, source, None, {}, error=snapshot["error"])
+    group = snapshot.get(name) or {}
+    if group.get("reason") == "query_failed":
+        return _block(ticker, name, source, None, {}, error="query_failed")
+    skip = {"as_of", "reason", *AGENDA_METRICS.get(intent, [])}
+    for key, companions in DERIVED_COMPANION_KEYS.items():
+        if key in skip:
+            skip.update(companions)
+    content = {key: value for key, value in group.items() if key not in skip}
+    # fundamental_trend는 as_of 대신 공시 접수일(disclosed_at)이 그 묶음의 기준일이다
+    block_as_of = (group.get("as_of") or group.get("disclosed_at")) if group.get("reason") is None else None
+    return _block(ticker, name, source, block_as_of, content)
 
 
 def _block(ticker: str, name: str, source: str, block_as_of, content: dict, error=None) -> dict:

@@ -34,6 +34,8 @@ def test_broker_key_covers_every_securities_firm_in_reports():
 @pytest.mark.parametrize("name, key", [
     ("하나금융투자", "하나"), ("KTB투자증권", "다올"), ("이베스트투자증권", "LS"), ("하이투자증권", "IM"),
     (" 키움 증권 ", "키움"), ("한국IR협의회", "한국IR협의회"), ("", None), (None, None), ("증권", "증권"),
+    # 회사 형태 표기는 앞뒤 어디에 붙어도 뗀다 (#73)
+    ("(주)키움증권", "키움"), ("키움증권(주)", "키움"), ("㈜하나증권", "하나"), ("주식회사 다올투자증권", "다올"), ("(주)", None),
 ])
 def test_broker_key_edge_cases(name, key):
     assert broker_key(name) == key
@@ -63,6 +65,23 @@ def test_target_price_records_have_broker_key():
     rows = [(date(2026, 11, 16), "키움", "BUY", "buy", "BUY", 290000, 290000, None, "삼성전자")]
     record = _build_result("005930", rows, date(2026, 11, 23))["records"][0]
     assert (record["mbcr_name"], record["broker_key"]) == ("키움", "키움")
+
+
+# 계산 근거 묶음(get_derived_snapshot 모양을 줄인 것)
+DERIVED_SNAPSHOT = {
+    "ticker": "005930", "company": "삼성전자", "as_of": "2026-11-10", "available": True, "failed_groups": [],
+    "valuation": {"per": 12.0, "pbr": 1.4, "dividend_yield": 1.8, "per_percentile_3y": 40.0,
+                  "sector_per_median": 15.0, "per_vs_sector_pct": -20.0, "as_of": "2026-11-07", "basis": "…",
+                  "reason": None},
+    "price_trend": {"close": 200000.0, "return_1m_pct": 5.0, "volatility_1m": 0.3, "volatility_3m": None,
+                    "volatility_1m_market_threshold": 0.4, "position_52w": 0.8, "as_of": "2026-11-07",
+                    "basis": "…", "reason": None},
+    "fundamental_trend": {"period": "2026Q3", "revenue": 1, "revenue_yoy_pct": 10.0, "operating_margin": 20.0,
+                          "disclosed_at": "2026-11-14", "as_of": None, "basis": "…", "reason": None},
+    "flow": {"foreign_net_buy_5d": 10, "foreign_net_buy_20d": 50, "inst_net_buy_20d": 5,
+             "foreign_net_buy_20d_pct_mcap": 0.01, "short_volume_ratio_20d": 3.0, "short_balance_ratio": 0.5,
+             "short_balance_as_of": "2026-11-05", "as_of": "2026-11-07", "basis": "…", "reason": None},
+}
 
 
 @pytest.fixture
@@ -97,6 +116,12 @@ def recorded(monkeypatch):
 
     monkeypatch.setattr("processing.functions.get_metric.get_metrics", fake_metrics)
 
+    def fake_derived(ticker, as_of=None):
+        calls.append(("get_derived_snapshot", {"ticker": ticker, "as_of": as_of}))
+        return DERIVED_SNAPSHOT
+
+    monkeypatch.setattr("processing.functions.get_derived_snapshot.get_derived_snapshot", fake_derived)
+
     # 아젠다 블록이 부르는 함수 (#84 ②)
     def fake_block(name, value):
         def call(*args, **kwargs):
@@ -119,6 +144,10 @@ def recorded(monkeypatch):
     monkeypatch.setattr("processing.functions.get_available_data_status.get_available_data_status",
                         lambda ticker: {"ticker": ticker, "report_count": 1, "news_count": 0, "disclosure_count": 0,
                                         "derived_snapshot_available": True})
+    # 과거 as_of의 근거 종류(#84)도 DB 없이: 그날까지 리포트 1건
+    monkeypatch.setattr("processing.functions.get_available_data_status.tier_counts_as_of",
+                        lambda ticker, as_of: {"report_count": 1, "news_count": 0, "disclosure_count": 0,
+                                               "derived_snapshot_available": True, "error": None})
     return calls
 
 
@@ -333,6 +362,15 @@ def test_pick_diverse_breaks_score_ties_by_newer_document():
     assert [p["chunk_id"] for p in picked] == ["n1", "r1"]
 
 
+def test_renamed_brokers_keep_one_key_and_record_year():
+    # 사명 변경 전후를 같은 증권사로 본다. 바뀐 해는 기록으로만 둔다 (#50, #73)
+    from processing.brokers import RENAMED_SINCE
+
+    for old, (new, since) in RENAMED_SINCE.items():
+        assert broker_key(old + "투자증권") == broker_key(new + "증권") == new
+        assert since.isdigit() and len(since) == 4
+
+
 # ── 토론 아젠다 블록 (#84 ②) ──
 
 def test_every_agenda_has_block_list():
@@ -494,3 +532,117 @@ def test_consensus_recent_counts_old_opinions_like_consensus():
 
     assert _consensus_recent(records, "2026-11-10", 180) == {"brokers": 3, "recent": 2, "oldest": "2026-07-01"}
 
+
+
+def test_run_parallel_overlaps_keeps_order_and_raises():
+    # 묶음 안 조회를 동시에 돌리되 결과 순서는 그대로, 예외는 순차 때처럼 올라간다 (#71 R12, #73)
+    import threading
+    import time
+
+    from processing.functions.get_agent_context import run_parallel
+
+    barrier = threading.Barrier(3, timeout=5)   # 셋이 동시에 돌지 않으면 시간 초과로 실패
+
+    def task(value):
+        def run():
+            barrier.wait()
+            return value
+        return run
+
+    assert list(run_parallel({"a": task(1), "b": task(2), "c": task(3)}).items()) == [("a", 1), ("b", 2), ("c", 3)]
+
+    def boom():
+        raise ValueError("x")
+
+    with pytest.raises(ValueError):
+        run_parallel({"ok": lambda: time.sleep(0.01), "bad": boom})
+
+
+def test_agenda_blocks_wait_for_metrics_callable(monkeypatch):
+    # 목표가 블록은 다른 스레드에서 계산 중인 지표를 함수로 받아, 필요할 때 기다린다
+    import processing.functions.get_agent_context as ctx
+
+    seen = {}
+    monkeypatch.setattr(ctx, "_target_price_block", lambda ticker, as_of, metrics: seen.setdefault("m", metrics))
+    monkeypatch.setattr(ctx, "_financials_block", lambda ticker, as_of: {"ok": True})
+    monkeypatch.setattr(ctx, "_derived_snapshot", lambda ticker, as_of: DERIVED_SNAPSHOT)
+    blocks = ctx._agenda_blocks("005930", "valuation", "2026-11-10", lambda: [{"metric_id": "close"}])
+    assert list(blocks) == ctx.AGENDA_BLOCKS["valuation"] and seen["m"] == [{"metric_id": "close"}]
+    assert ctx._agenda_blocks("005930", "valuation", "2026-11-10", [{"metric_id": "close"}])["target_price"] == seen["m"]
+
+
+# ---- 계산 근거 블록 (#84, 데이터 에이전트 기획서 4-2절) ----
+
+def test_derived_blocks_by_agenda_drop_values_already_in_metrics(recorded):
+    from processing.functions.get_agent_context import get_agent_context
+
+    valuation = get_agent_context("005930", "debate", intent="valuation", as_of="2026-11-10")
+    flow = get_agent_context("005930", "debate", intent="flow", as_of="2026-11-10")
+    risk = get_agent_context("005930", "debate", intent="risk", as_of="2026-11-10")
+
+    # valuation: per·pbr은 metrics에 있어 빼고, 백분위·업종 비교는 남긴다
+    block = valuation["valuation"]
+    assert block["chunk_id"] == "block:005930:valuation:2026-11-07" and block["source"] == "get_derived_snapshot"
+    assert "per" not in block and "pbr" not in block and block["per_percentile_3y"] == 40.0
+    assert valuation["price_trend"]["chunk_id"] == "block:005930:price_trend:2026-11-07"
+    # flow: 20일 순매수·공매도(비중·잔고와 그 기준일)는 metrics에 있어 빼고, 5일 순매수·시가총액 대비는 남긴다
+    block = flow["flow"]
+    assert block["foreign_net_buy_5d"] == 10 and block["foreign_net_buy_20d_pct_mcap"] == 0.01
+    assert not {"foreign_net_buy_20d", "inst_net_buy_20d", "short_volume_ratio_20d", "short_balance_ratio",
+                "short_balance_as_of"} & set(block)
+    assert "price_trend" in risk and "valuation" not in risk
+    # fundamental_trend 블록 기준일은 공시 접수일, operating_margin은 growth metrics에 있어 뺀다
+    growth = get_agent_context("005930", "debate", intent="growth", as_of="2026-11-10")["fundamental_trend"]
+    assert growth["chunk_id"] == "block:005930:fundamental_trend:2026-11-14" and growth["revenue_yoy_pct"] == 10.0
+    assert "operating_margin" not in growth
+    # 묶음 하나에 계산 근거 조회는 한 번
+    assert len([c for c in recorded if c[0] == "get_derived_snapshot"]) == 4
+
+
+def test_derived_block_failure_and_no_data():
+    from processing.functions.get_agent_context import _derived_block
+
+    failed = _derived_block("005930", "price_trend", "risk", {"error": "snapshot_unavailable"})
+    assert (failed["chunk_id"], failed["error"]) == (None, "snapshot_unavailable")
+    group_failed = _derived_block("005930", "flow", "flow", {"flow": {"reason": "query_failed"}})
+    assert group_failed["error"] == "query_failed"
+    empty = _derived_block("005930", "fundamental_trend", "growth",
+                           {"fundamental_trend": {"period": None, "reason": "no_data"}})
+    assert (empty["chunk_id"], empty["reason"]) == (None, "no_data")
+
+
+# ---- 과거 시점 data_tier (#84) ----
+
+def test_past_as_of_counts_documents_up_to_that_day(monkeypatch):
+    from processing.functions import get_agent_context as ctx
+
+    seen = []
+    monkeypatch.setattr("processing.functions.get_available_data_status.tier_counts_as_of",
+                        lambda ticker, as_of: seen.append(as_of) or {
+                            "report_count": 0, "news_count": 2, "disclosure_count": 0,
+                            "derived_snapshot_available": True, "error": None})
+    now = {"ticker": "005930", "report_count": 50, "news_count": 9, "disclosure_count": 3,
+           "derived_snapshot_available": True}
+
+    # 과거 날짜: 넘겨받은 지금 기준 상태(리포트 50건)가 아니라 그날까지의 건수(뉴스만)로 정한다
+    assert ctx._data_tier("005930", now, "2025-01-10") == {"data_tier": "news_only"}
+    assert seen == ["2025-01-10"]
+    # 오늘이면 지금처럼 넘겨받은 상태를 쓴다
+    from crawling.config.clock import today_kst
+    assert ctx._data_tier("005930", now, today_kst().isoformat()) == {"data_tier": "report"}
+    assert seen == ["2025-01-10"]
+
+
+def test_past_as_of_count_failure_is_unknown_not_macro_only(monkeypatch):
+    from processing.functions import get_agent_context as ctx
+
+    monkeypatch.setattr("processing.functions.get_available_data_status.tier_counts_as_of",
+                        lambda ticker, as_of: {"error": "data_status_unavailable"})
+    assert ctx._data_tier("005930", None, "2025-01-10") == {"data_tier": None, "error": "data_status_unavailable"}
+
+
+def test_tier_counts_query_filters_by_published_at():
+    from processing.functions.get_available_data_status import TIER_AS_OF_QUERY
+
+    assert TIER_AS_OF_QUERY.count("published_at <= %(as_of)s") == 3
+    assert "trade_date <= %(as_of)s::date" in TIER_AS_OF_QUERY and "rcept_dt <= %(as_of)s::date" in TIER_AS_OF_QUERY

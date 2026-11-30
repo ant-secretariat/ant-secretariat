@@ -198,9 +198,11 @@ python -m crawling.financials_loader --recent     # 작년·올해 다시 받기
 
 - 손익 항목의 `amount`는 분기 단독(3개월), `amount_ytd`는 연초부터 누적. 4분기 단독은 연간 − 3분기 누적
 - 시점 관리: 정정공시가 와도 덮어쓰지 않고 접수번호(`rcept_no`)별로 쌓는다. `rcept_dt`는 접수일. 현재 기준 최신 값은 뷰 `financials_latest`, 과거 시점 기준은 함수 `financials_as_of('YYYY-MM-DD')`
+- 4분기 재무상태표는 사업보고서 접수일, 4분기 단독 손익은 사업보고서와 3분기 보고서 중 더 늦은 접수일이라 둘이 갈라질 수 있다(그 사이 날짜로 조회하면 4분기에 재무상태표만 있고 손익은 빔). 쓰는 쪽은 "분기 행이 있으면 손익도 있다"고 보지 않는다(`get_metric`·`get_derived_snapshot`은 필요한 값이 있는 가장 최근 분기를 고름). 2026-11-26 마이그레이션으로 정정 뒤 적재해 미래 값이 섞였던 KB금융 2023년 4분기 6행을 바로잡음(이전 행은 단독값만 비우고 누적·연간값은 둠)
 - 4분기 손익은 사업보고서와 3분기 보고서 중 더 늦게 접수된 쪽의 접수번호를 쓴다(3분기가 나중에 정정되면 4분기도 새 버전으로 쌓임)
 - DART는 최신 버전만 주므로, 원래 값을 남기려면 공시 시즌에 정정이 나오기 전에 받아 두어야 한다
 - 지표는 연결재무제표 우선, 없으면 별도. ROE는 지배주주 귀속분이 아닌 전체 당기순이익 기준
+- **지배주주 순이익**(`account = 'net_income_owners'`, 연결만): 주요계정 API(`fnlttMultiAcnt`)에 없어 단일회사 전체 재무제표 API(`fnlttSinglAcntAll`, `fs_div=CFS`)에서 계정 ID `ifrs-full_ProfitLossAttributableToOwnersOfParent`로 받는다(계정명은 회사마다 다름). 손익계산서에 없으면 포괄손익계산서(금융지주 등). 4분기 단독값·접수번호 규칙은 위와 같다. 회사마다 보고서별로 1번씩 불러서(연도당 T1/T2 × 4번, 요청 간격 1.5초면 약 10분) T1/T2만 받고, `--all`이면 받지 않음(`--skip-owners`로 끌 수 있음). 기간 날짜 칸이 없어 12월 결산 분기 말일로 채운다(T1은 모두 12월 결산). `get_metric`의 적자 사유(`loss_making`)가 이 값을 먼저 씀(KRX PER·EPS와 같은 기준)
 - 은행·보험·증권은 DART 주요계정에 매출액이 없어 매출 관련 지표가 비고, 부채비율은 업종 특성상 1,000%를 넘는다
 
 WICS 섹터 분류(`companies.sector_l1` 대분류, `sector_l2` 중분류) 갱신. 분류는 자주 바뀌지 않아 주 1회면 충분합니다:
@@ -323,7 +325,8 @@ python -m crawling.opinions_loader --recent     # T1/T2, 최근 14일 다시 받
 
 - `opinion`은 증권사 원래 표기, `opinion_norm`은 buy/hold/sell로 통일한 값. NotRated 등은 null
 - `target_price`는 발표 당시 기준. 분할을 환산한 값은 뷰 `broker_opinions_adjusted`의 `target_price_adjusted`
-- 분할 판별(`stock_split_events`): 주식수 1.5배 이상 또는 0.5배 이하이면서 시가총액 변화가 0.8~1.25배. 무상증자처럼 권리락일과 신주 상장일이 다른 경우는 잡히지 않을 수 있음
+- 분할 판별(`stock_split_events`): 주식수 1.5배 이상 또는 0.5배 이하이면서 시가총액 변화가 0.8~1.25배
+- **알려진 한계: 무상증자**(#41). 권리락일(주가 하락)과 신주 상장일(주식 수 변화)이 달라 위 조건에 잡히지 않는다(예: 현대글로비스 086280 2024-08, 1:1). 그 이전 목표가가 환산되지 않아 컨센서스 상승여력이 부풀려진다. 저장된 목표가(2025-10-27부터) 이후 T1 무상증자는 없어 지금은 영향 없음. T1 종목에 무상증자 공시가 나오면 DART "무상증자결정" 공시(배정 비율·권리락일)로 사건을 만들어 처리한다
 
 시뮬레이션 파라미터(`sim_params`, GJR-GARCH + FHS)와 민감도(`sensitivities`) 적합. 시세·지수·매크로 적재 후 실행:
 
@@ -336,7 +339,9 @@ python -m crawling.sim_loader --tickers 005930    # 특정 종목만
 - `status=not_converged`이면 `params_json.status_reason`이 `optimizer_failed`(최적화 실패) 또는 `nonstationary`(지속성 ≥ 1)
 - `sensitivities`: 요인(KOSPI·USD_KRW·KTB_3Y_KR)이 30거래일 동안 1σ 움직일 때 종목 30일 수익률(%) 변화. `multi`는 세 요인 동시 회귀, `simple`은 단일 요인 회귀, `corr_daily`는 일별 상관계수(온톨로지 엣지 가중치)
 - 국고채 10년(`KTB_10Y_KR`)은 `simple`과 `corr_daily`만 낸다. 3년물과 일별 변화 상관이 0.9라 `multi`에 같이 넣으면 계수가 불안정해진다(2026-11-10 추가)
+- 세 요인은 같은 날짜로 맞추고, 국고채 10년은 따로 맞춘다. 국고채 10년에 빈 날이 있어도 세 요인 결과는 바뀌지 않는다(그 요인의 `n_obs`만 줄어듦)
 - 섹터별 묶음은 뷰 `sector_sensitivities`(WICS l1/l2, corr_daily 중앙값·사분위·종목 수, 최신은 `is_latest`)
+- `is_latest` 행은 종목마다 가장 최근 값을 묶은 것이다(가장 늦은 날부터 40일 안의 값만). 일부 종목만 다시 계산해도 최신 행이 그 종목들로 줄지 않는다. 나머지 행은 `as_of`별 스냅샷이고, 최신 행과 날짜가 같으면 최신 행만 남는다. `sector_monthly_correlations`도 같은 규칙(요인별)
 
 월별 지표 상관 (`price_monthly`, `monthly_correlations`, 뷰 `sector_monthly_correlations`):
 
@@ -352,6 +357,7 @@ python -m crawling.monthly_corr_loader --skip-fetch # 상관만 다시 계산
 - 요인마다 as_of가 다르다(발표가 늦은 지표는 1~2달 늦음). 섹터 뷰는 요인별 최신을 `is_latest`로 표시
 - **1달 시차**(`lead_months=1`): t월 주가 수익률과 t+1월 지표 변화를 짝짓는다. 지표는 월평균인데 종가는 월말이라 같은 달끼리는 시점이 어긋나고, 주가가 지표를 앞서 반영한다. 같은 달로 맞추면 S-Oil–브렌트 0.20, 삼성전자–D램 0.14였는데 1달 시차로 0.41, 0.27
 - `as_of`는 계산에 쓴 마지막 지표 달, `window_start`는 첫 주가 달
+- **`as_of`는 공개일이 아니라 기준 달이다.** 예를 들어 10월 소비자물가는 11월 초에 공개되지만 `as_of`는 10월 1일이다. 과거 시점으로 조회할 때 그 기준 달의 값이 실제로 공개됐는지는 보지 않는다(필요해지면 공개일 칸을 추가, 데이터 에이전트 기획서 12절 Q5, #34 리뷰)
 - 섹터 중앙값은 업종과 상관없는 종목이 섞여 희석된다(예: D램은 반도체 중분류 0.15인데 삼성전자 0.27·SK하이닉스 0.26). 지표가 경기 전반과도 같이 움직여 은행 등에서도 0.1~0.2가 나온다. 핵심 종목은 종목 값을 보는 게 낫다
 - 전년 대비(12개월) 상관은 0.5~0.8로 높게 나오지만, 12개월 변화가 서로 겹쳐 실제보다 부풀려지고 신뢰구간을 낼 수 없어 넣지 않았다
 
@@ -378,7 +384,6 @@ python -m crawling.ontology_inputs sector-grades --out grades.csv
 python -m crawling.ontology_inputs macro-direction --out macro_direction.csv
 python -m crawling.ontology_inputs impacts --out impacts.csv
 python -m crawling.ontology_inputs kind --out kind_t1.csv            # KRX KIND 상장법인목록을 내려받음 (--kind-file로 대신 가능)
-python -m crawling.ontology_inputs issue-evidence --seed ../ontology/seed/ontology_seed.json --out evidence.csv
 ```
 
 | 명령 | 내용 | 채우는 시드 칸 |
@@ -388,7 +393,6 @@ python -m crawling.ontology_inputs issue-evidence --seed ../ontology/seed/ontolo
 | `macro-direction` | 지표 변화와 시장 수익률의 상관 부호(기준금리는 변경일 전후 사건 분석) | MACRO `direction` |
 | `impacts` | 기준금리 변경일 전후 국고채·환율 변화 방향, 월별 지표 간 1달 시차 상관 | IMPACTS `direction` |
 | `kind` | KIND 업종·주요제품으로 T1 세부 업종 후보(`SUB_INDUSTRY_RULES`)와 지주사 후보 | COMPANY `sub_industry`·`is_holding` |
-| `issue-evidence` | 시드 ISSUE마다 수혜·타격 종목 문서에서 이슈 이름으로 검색한 근거 후보 | ISSUE `evidence_chunk_ids` |
 | `monthly` | 매달 자동 계산 묶음: `<out-dir>/<기준일>/`에 `sensitivities_ticker`(종목 행, 95% 구간 포함)·`sensitivities_l1`·`sensitivities_l2`·`sector_grades`·`macro_direction`·`impacts` CSV | 위 칸 전부 (KIND·이슈 근거 제외) |
 
 - 일별은 최근 3년(민감도 적합과 같음), 시장은 코스피 일별 수익률입니다.

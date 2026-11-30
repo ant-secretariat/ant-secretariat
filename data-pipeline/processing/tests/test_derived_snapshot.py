@@ -36,9 +36,12 @@ def test_price_trend_returns_excess_and_52w_position():
     result = price_trend(closes, index, [0.2, 0.3, 0.4, 0.5, 0.6], "1001")
 
     assert result["close"] == 399
-    assert result["return_1m"] == round((399 / 378 - 1) * 100, 2)
-    assert result["excess_return_1m"] > 0
-    assert result["position_52w"] == 1.0 and result["drawdown_from_52w_high"] == 0.0
+    assert result["return_1m_pct"] == round((399 / 378 - 1) * 100, 2)
+    assert result["excess_return_1m_pct"] > 0
+    assert result["position_52w"] == 1.0 and result["drawdown_from_52w_high_pct"] == 0.0
+    # 퍼센트 값은 이름이 _pct로 끝난다(#31 리뷰)
+    assert {"return_1w_pct", "return_3m_pct", "index_return_3m_pct", "excess_return_3m_pct"} <= set(result)
+    assert not {"return_1m", "excess_return_1m", "drawdown_from_52w_high"} & set(result)
     assert result["volatility_1m_market_threshold"] == 0.52  # 0.2~0.6의 80% 지점
     assert result["as_of"] == days[-1].isoformat() and result["reason"] is None
 
@@ -85,8 +88,8 @@ def test_fundamental_trend_yoy_qoq_and_cfs():
     result = fundamental_trend(quarters)
 
     assert result["period"] == "2026Q2" and result["fs_div"] == "연결"
-    assert result["revenue_yoy"] == 50.0 and result["revenue_qoq"] == 20.0
-    assert result["operating_income_yoy"] is None and result["operating_income_yoy_note"] == "흑자전환"
+    assert result["revenue_yoy_pct"] == 50.0 and result["revenue_qoq_pct"] == 20.0
+    assert result["operating_income_yoy_pct"] is None and result["operating_income_yoy_note"] == "흑자전환"
     assert result["operating_margin"] == 25.0
     assert fundamental_trend([])["reason"] == "no_data"
 
@@ -170,3 +173,32 @@ def test_all_groups_failing_is_snapshot_unavailable(monkeypatch):
 
     result = get_derived_snapshot("000660", "2026-11-06")
     assert result["error"] == "snapshot_unavailable" and result["failed_groups"] == list(GROUPS)
+
+
+def test_short_listing_has_no_3m_volatility_or_52w_values():
+    # 상장 16거래일째: 3개월 변동성이 1개월 값과 같게 나가거나, 상장 이후 값이 52주로 나가면 안 된다 (#31 리뷰 3번)
+    days = _days(17)
+    closes = [(d, 100 * (1.01 if i % 2 else 0.99) ** i) for i, d in enumerate(days)]
+    result = price_trend(closes, [], [], None)
+
+    assert result["volatility_1m"] is not None and result["volatility_3m"] is None
+    assert (result["high_52w"], result["low_52w"], result["position_52w"], result["drawdown_from_52w_high_pct"]) == (None,) * 4
+    assert result["sample_days_52w"] == 17 and result["sample_start_52w"] == days[0].isoformat()
+    assert "52주 값을 내지 않음" in result["note_52w"]
+
+
+def test_3m_volatility_needs_55_returns():
+    days = _days(60)   # 수익률 59개 → 3개월 계산
+    closes = [(d, 100 * (1.01 if i % 2 else 0.99) ** i) for i, d in enumerate(days)]
+    assert price_trend(closes, [], [], None)["volatility_3m"] is not None
+    assert price_trend(closes[-55:], [], [], None)["volatility_3m"] is None   # 수익률 54개
+
+
+def test_52w_counts_a_full_calendar_year_with_fewer_trading_days():
+    # 상장 1년이 됐는데 거래일이 252개보다 적어도(휴장·정지) 기간이 51주 이상이면 52주 값을 낸다
+    start = date(2025, 11, 24)
+    days = [start + timedelta(days=round(i * 364 / 243)) for i in range(244)]
+    closes = [(d, 100 + i) for i, d in enumerate(days)]
+    result = price_trend(closes, [], [], None)
+    assert result["high_52w"] == 343 and result["position_52w"] == 1.0 and "note_52w" not in result
+

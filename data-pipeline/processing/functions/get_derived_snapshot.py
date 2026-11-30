@@ -8,6 +8,10 @@
   계약서상 과거 변동성의 단일 계산 지점), 52주 위치, 변동성 상위 20% 기준값
 - fundamental_trend: 그날까지 공시된 최근 분기 매출·영업이익·순이익과 전년 동기·직전 분기 대비
 - flow: 외국인·기관·개인 순매수(5·20거래일), 시가총액 대비 비율, 공매도 비중·잔고
+
+단위: 퍼센트 값은 이름 끝이 _pct다(return_1m_pct, revenue_yoy_pct 등, #31 리뷰). 변동성(volatility_*)은 소수(0.25 = 25%),
+position_52w는 0~1. operating_margin·dividend_yield·short_volume_ratio_20d·short_balance_ratio는 get_metric 지표 ID와
+같은 이름이라 그대로 두고 단위(%)는 basis에 적는다.
 """
 
 from __future__ import annotations
@@ -23,6 +27,12 @@ logger = logging.getLogger(__name__)
 TRADING_DAYS = {"1w": 5, "1m": 21, "3m": 63}
 YEAR_DAYS = 252
 MIN_VOLATILITY_RETURNS = 15
+# 창마다 필요한 최소 수익률 개수. 63일 창을 수익률 15개로 계산하면 상장 직후 종목의 3개월 변동성이
+# 1개월 변동성과 같은 값이 된다(#31 리뷰 3번). 1개월은 기존 15 그대로(시장 기준값 쿼리와 같음)
+MIN_RETURNS_BY_WINDOW = {TRADING_DAYS["1m"]: MIN_VOLATILITY_RETURNS, TRADING_DAYS["3m"]: 55}
+# 52주 값은 거래일 252개가 있거나, 첫 종가부터 마지막 종가까지 51주(357일) 이상일 때만 낸다.
+# 거래일 수만 보면 상장 1년 된 종목도 휴장일 차이로 빠질 수 있어 달력 기간도 함께 본다
+MIN_52W_SPAN_DAYS = 357
 VALUATION_YEARS = 3
 MARKET_THRESHOLD_QUANTILE = 0.8
 FLOW_WINDOWS = (5, 20)
@@ -126,30 +136,39 @@ def price_trend(closes: list[tuple], index_closes: list[tuple], market_volatilit
     index_values = {day: float(value) for day, value in index_closes if value}
     result: dict = {"close": values[-1]}
     for label, days in TRADING_DAYS.items():
-        result[f"return_{label}"] = _period_return(values, days)
+        result[f"return_{label}_pct"] = _period_return(values, days)
     for label in ("1m", "3m"):
         index_return = _period_return([index_values[day] for day, _ in closes if day in index_values], TRADING_DAYS[label])
-        result[f"index_return_{label}"] = index_return
-        stock_return = result[f"return_{label}"]
-        result[f"excess_return_{label}"] = (
+        result[f"index_return_{label}_pct"] = index_return
+        stock_return = result[f"return_{label}_pct"]
+        result[f"excess_return_{label}_pct"] = (
             round(stock_return - index_return, 2) if stock_return is not None and index_return is not None else None
         )
     result["volatility_1m"] = annualized_volatility(values, TRADING_DAYS["1m"])
     result["volatility_3m"] = annualized_volatility(values, TRADING_DAYS["3m"])
     result["volatility_1m_market_threshold"] = _quantile(market_volatilities, MARKET_THRESHOLD_QUANTILE)
-    year = values[-YEAR_DAYS:]
-    high, low = max(year), min(year)
+    year = closes[-YEAR_DAYS:]
+    year_values = [value for _, value in year]
+    full_year = len(year) >= YEAR_DAYS or (year[-1][0] - year[0][0]).days >= MIN_52W_SPAN_DAYS
+    high, low = max(year_values), min(year_values)
     result.update({
-        "high_52w": high,
-        "low_52w": low,
-        "position_52w": round((values[-1] - low) / (high - low), 4) if high > low else None,
-        "drawdown_from_52w_high": round((values[-1] / high - 1) * 100, 2),
+        "high_52w": high if full_year else None,
+        "low_52w": low if full_year else None,
+        "position_52w": round((values[-1] - low) / (high - low), 4) if full_year and high > low else None,
+        "drawdown_from_52w_high_pct": round((values[-1] / high - 1) * 100, 2) if full_year else None,
+        "sample_days_52w": len(year),
+        "sample_start_52w": year[0][0].isoformat(),
         "index_code": index_code,
         "as_of": closes[-1][0].isoformat(),
         "basis": ("수익률(%)은 5·21·63거래일 전 종가 대비. 변동성은 일별 로그수익률 표준편차 × √252(연율, 소수). "
-                  f"volatility_1m_market_threshold는 그날 시세가 있는 종목들의 volatility_1m 상위 {round((1 - MARKET_THRESHOLD_QUANTILE) * 100)}% 값"),
+                  f"volatility_1m_market_threshold는 그날 시세가 있는 종목들의 volatility_1m 상위 {round((1 - MARKET_THRESHOLD_QUANTILE) * 100)}% 값. "
+                  f"표본이 모자라면 null: 변동성은 수익률 1개월 {MIN_RETURNS_BY_WINDOW[TRADING_DAYS['1m']]}개·"
+                  f"3개월 {MIN_RETURNS_BY_WINDOW[TRADING_DAYS['3m']]}개 미만, 52주 값은 거래일 {YEAR_DAYS}개 미만이면서 "
+                  f"기간이 {MIN_52W_SPAN_DAYS}일 미만(상장 1년 전 등)"),
         "reason": None,
     })
+    if not full_year:
+        result["note_52w"] = f"시세가 {result['sample_start_52w']}부터 {len(year)}거래일뿐이라 52주 값을 내지 않음"
     return result
 
 
@@ -172,14 +191,14 @@ def fundamental_trend(quarters: list[dict]) -> dict:
         result[account] = current
         for suffix, base in (("yoy", year_ago), ("qoq", previous)):
             change, note = growth(current, base.get(account) if base else None)
-            result[f"{account}_{suffix}"] = change
+            result[f"{account}_{suffix}_pct"] = change
             if note:
                 result[f"{account}_{suffix}_note"] = note
     revenue, operating_income = latest.get("revenue"), latest.get("operating_income")
     result["operating_margin"] = (
         round(100 * operating_income / revenue, 2) if revenue and operating_income is not None else None
     )
-    result["basis"] = "분기 3개월 값, 연결 우선(없으면 별도). 증감률(%)은 전년 동기(yoy)·직전 분기(qoq) 대비, 공시 접수일 기준"
+    result["basis"] = "분기 3개월 값, 연결 우선(없으면 별도). 증감률(%)은 전년 동기(yoy)·직전 분기(qoq) 대비, 영업이익률(operating_margin)도 %, 공시 접수일 기준"
     result["reason"] = None
     return result
 
@@ -211,7 +230,7 @@ def flow(rows: list[dict]) -> dict:
     result.update({
         "as_of": rows[0]["trade_date"].isoformat(),
         "basis": ("순매수 금액(원)은 최근 5·20거래일 합계, pct_mcap은 20일 합계 ÷ 최근 시가총액(%). "
-                  f"공매도 비중은 20거래일 평균, 잔고는 공개 지연 {SHORT_BALANCE_LAG_DAYS}거래일 반영"),
+                  f"공매도 비중(short_volume_ratio_20d)은 20거래일 평균, 잔고 비중(short_balance_ratio)은 공개 지연 {SHORT_BALANCE_LAG_DAYS}거래일 반영, 둘 다 %"),
         "reason": None,
     })
     return result
@@ -226,7 +245,7 @@ def annualized_volatility(values: list[float], days: int) -> float | None:
     """최근 days거래일 일별 로그수익률 표준편차 × √252 (연율, 소수)."""
     recent = values[-(days + 1):]
     returns = [math.log(b / a) for a, b in zip(recent, recent[1:]) if a > 0 and b > 0]
-    if len(returns) < min(days, MIN_VOLATILITY_RETURNS):
+    if len(returns) < min(days, MIN_RETURNS_BY_WINDOW.get(days, MIN_VOLATILITY_RETURNS)):
         return None
     mean = sum(returns) / len(returns)
     variance = sum((r - mean) ** 2 for r in returns) / (len(returns) - 1)
@@ -343,6 +362,8 @@ QUARTER_QUERY = """
     )
     select distinct on (fiscal_year, quarter) fiscal_year, quarter, fs_div, rcept_dt, revenue, operating_income, net_income
     from pivoted
+    -- 4분기는 재무상태표가 손익보다 먼저 보일 수 있어, 손익이 하나도 없는 분기는 빼고 고른다(#16 리뷰 2번)
+    where coalesce(revenue, operating_income, net_income) is not null
     order by fiscal_year desc, quarter desc, (fs_div = 'CFS') desc
     limit 8
 """

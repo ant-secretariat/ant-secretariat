@@ -238,6 +238,7 @@ result = resolve_company(company_input="삼성전자")
 
 문서 조각 검색. Supabase `document_chunks`(리포트·뉴스·공시)만 검색한다. `embedding_model`, `vector_db` 인자는 기존 호출 호환용으로 받기만 한다.
 
+- `chunk_type`(선택): `table`이면 리포트 표 조각만, `text`면 본문만 찾는다(트렌드 리포트 S3, #69). 11/25 기준 리포트 조각 1.95만 개 중 표가 1.41만 개. 다른 값이면 `ValueError`
 - `keyword_query`(선택)를 주면 키워드 검색(BM25)에는 `keyword_query`를, 의미 검색에는 `query`를 쓴다. 질문에 키워드를 덧붙이면 BM25에는 도움이 되지만 임베딩에서는 질문 의도가 흐려지기 때문(#84). 결과에 `keyword_query`를 담는다
 
 ```python
@@ -714,7 +715,11 @@ result = get_chunks_by_ids(["NAVER_000660_20261104_1:3f2a…", "NEWS_1f2e…:9c1
 
 - 모두 Supabase에서 셉니다. 정형 데이터(시세·매크로·재무·목표주가·시뮬레이션 파라미터)는 최신 기준일, 리포트·뉴스·공시는 `document_chunks`에서 검색에 쓸 수 있는 문서(활성·면책 아닌 청크가 있는 문서) 수와 최신 게시일
 - `relational_db`, `vector_db` 인자는 기존 호출 호환용으로 받기만 함
-- `simulation_ready`: 가장 최근 `sim_params`가 `ok`인지. FE가 시뮬레이션 버튼을 미리 끄는 데 씀
+- `simulation_ready`: 판정 기준일 이전 가장 최근 `sim_params`가 `ok`인지(파라미터가 없으면 `false`). FE가 시뮬레이션 버튼을 미리 끄는 데 씀
+  - `as_of`(선택)를 주면 그날 이전 파라미터로 판정합니다. 시뮬레이션 버튼을 누를 때 토론 job의 `data_as_of`를 넘기면, 시뮬레이션이 실제로 쓸 파라미터와 같은 기준으로 판정됩니다(#68, #99). 나머지 건수·최신일은 `as_of`와 상관없이 지금 기준
+  - `simulation_params_as_of`: 판정에 쓴 파라미터 기준일(`sim_params.as_of`)
+  - `as_of` 형식이 틀리면 `"error": "invalid_date"`
+  - 시뮬레이션 실행도 같은 규칙(`sim_params.as_of <= 기준일` 중 가장 최근 행, 기준일 당일 포함)으로 파라미터를 고릅니다. 판정과 실행이 같은 행을 봐야 버튼과 실제 결과가 어긋나지 않습니다
 - `derived_snapshot_available`: 시세와 재무가 둘 다 있으면 `true` (`get_derived_snapshot`이 계산 근거를 낼 수 있음)
 - `collection_job_status`: T2 수집이 Post-MVP라 `null`
 - `sources`: 소스 11개의 `{"count", "latest"}`. 토론 precheck의 `intent_data_sources.json` `requires_any`와 같은 키라 어댑터 없이 씀. `count`의 단위는 아래 표
@@ -754,6 +759,7 @@ result = get_available_data_status(
   "derived_snapshot_available": true,
   "collection_job_status": null,
   "simulation_ready": true,
+  "simulation_params_as_of": "2026-11-23",
   "sources": {
     "report": {"count": 12, "latest": "2026-11-05"},
     "price": {"count": 741, "latest": "2026-11-06"},
@@ -799,6 +805,8 @@ result = get_available_data_status(
 - 수급 지표: 그날까지 최근 20거래일 합계(순매수) 또는 평균(공매도 비중). 20일보다 적으면 `basis`에 실제 일수를 적음
 - 공매도 잔고 비중: KRX가 약 2거래일 늦게 공개하므로 그날 기준 2거래일 전까지의 값만 씀
 - 지분공시 지표: 그날까지 접수된 최근 90일 보고. 지분공시를 받는 종목에서 보고가 없으면 0, 받지 않는 종목은 `no_data`. 임원 보고에는 주식 보상 같은 소액 변동도 들어 있음
+  - 90일 창의 앞부분이 수집 시작(2024-11-11) 전이면 `partial_window`(그 기간의 "보고 없음"을 0으로 셀 수 없음)
+  - `basis`의 건수는 증감이 0이 아닌 보고만 셈(신규 보고처럼 증감 0인 보고는 합계에도 영향이 없음)
 - 값을 낼 수 없으면 `value`는 `null`이고 `reason`에 사유: `unknown_metric`, `no_data`, `no_value`, `not_applicable_financials`(금융 섹터 부채비율), `loss_making`(PER·EPS: 직전 사업연도 당기순이익 적자, `basis`에 금액), `metric_unavailable`(조회 실패)
 - 여러 지표는 `get_metrics(ticker, metric_ids, as_of)`로 DB 연결 하나에서 계산(결과는 `metric_ids` 순서, 항목은 `get_metric`과 같음). 지표마다 연결을 열면 연결에만 약 0.35초씩 듦. 한 지표의 조회가 실패해도 나머지는 계산
 - 사람이 읽는 지표 이름은 `METRIC_NAMES`(예: `per` → "PER(주가수익비율)")
@@ -845,6 +853,7 @@ result = get_metric(ticker="005930", metric_id="roe_ttm", as_of="2026-09-01")
 
 - 결과에 항상 `data_tier`(근거 종류: `report` → `news_only` → `disclosure_only` → `derived_only` → `macro_only` 순으로 있는 것)가 붙음. 계산은 `processing.enums.data_tier_for`
 - 데이터 상태 조회가 실패하면 `data_tier`는 `null`이고 `"error": "data_status_unavailable"`. 근거 종류를 모르는데 정하지 않음
+- `as_of`가 오늘(KST)보다 이르면 `data_tier`를 그날까지 게시된 문서 수(검색과 같은 조건)와 그날까지 시세·재무 유무로 정함(`tier_counts_as_of`, 약 0.3초). 이때는 넘겨받은 `data_status`(지금 기준)를 쓰지 않음. 과거 날짜로 토론을 재현할 때 그 뒤에 들어온 리포트로 `report`가 되지 않게 하려는 것
 - `data_status`에 이미 가진 `get_available_data_status` 결과(또는 `resolve_company`의 `data_status`)를 넘기면 상태를 다시 조회하지 않음. 아젠다마다 부를 때 쓰면 종목당 0.3~1초씩 반복되는 조회가 없어짐. 다른 종목의 결과면 `ValueError`
 - `intent`(아젠다 ID, `AgendaId`)를 받아 결과에 그대로 담음. 없는 아젠다면 `ValueError`(호출 코드의 실수)
 - `debate`에 `intent`를 주면 문서 검색에 아젠다 설정(`processing/config/agenda_search_terms.json`, 데이터 쪽 관리)을 씀(#84)
@@ -874,14 +883,14 @@ result = get_metric(ticker="005930", metric_id="roe_ttm", as_of="2026-09-01")
 
 | intent | 블록 |
 | --- | --- |
-| `valuation` | `target_price`(컨센서스, `upside_pct` = 컨센서스 평균 ÷ 같은 묶음의 종가 − 1, `revisions`(#105), 최근 의견 10건), `financials`(최근 8분기, 연결/별도 표시) |
-| `growth` | `financials` |
-| `risk` | `disclosures`(최근 90일, 10건까지, `total`은 전체 건수) |
+| `valuation` | `valuation`(PER·PBR 과거 3년 백분위·업종 중앙값 대비, `dividend_yield`), `price_trend`(수익률·변동성·52주 위치·지수 대비), `target_price`(컨센서스, `upside_pct` = 컨센서스 평균 ÷ 같은 묶음의 종가 − 1, `revisions`(#105), 최근 의견 10건), `financials`(최근 8분기, 연결/별도 표시) |
+| `growth` | `fundamental_trend`(최근 분기 매출·영업이익·순이익의 전년·전분기 대비 `_pct`, 기준일은 공시 접수일), `financials` |
+| `risk` | `price_trend`, `disclosures`(최근 90일, 10건까지, `total`은 전체 건수) |
 | `shareholder_return` | `disclosures`(최근 1년 주주환원 공시만, 10건까지) |
 | `macro` | `macro`(국고채 3·10년·원/달러·기준금리는 최근 60개, 소비자물가·브렌트유·D램 수출물가는 최근 13개월, 최신 먼저. 이 종목에 방향이 확실한 민감도 요인을 앞에), `index`(코스피·코스닥 60거래일), `sensitivities`(시장 효과를 뺀 값, `get_sensitivities`) |
-| `flow` | (아직 없음) |
+| `flow` | `flow`(5일 순매수, 20일 순매수의 시가총액 대비 %) |
 
-  - `valuation`(밸류에이션 위치)·`fundamental_trend`·`price_trend`·`flow` 블록은 `get_derived_snapshot` 실패 처리(#88)가 들어간 뒤 더함
+  - 계산 근거 블록(`valuation`·`fundamental_trend`·`price_trend`·`flow`)은 `get_derived_snapshot`을 묶음당 한 번 불러 꺼냄. 그 아젠다의 `metrics`에 있는 값(예: valuation의 `per`·`pbr`, flow의 20일 순매수·공매도와 그 기준일)은 뺌. 조회 실패는 `error`(`snapshot_unavailable`·`query_failed`), 값이 없으면 `reason: "no_data"`
   - 목표가 방향 라벨(상향·하향·혼조)은 받는 쪽이 `revisions`로 정함(#82)
 
 | intent | 키워드 | 문서 종류 |
@@ -934,9 +943,10 @@ result = get_agent_context(
 
 - `as_of`를 주면 그날까지 공개된 데이터만 씀(재무는 공시 접수일, 공매도 잔고는 공개 지연 2거래일 반영). 기본은 오늘
 - `valuation`: PER·PBR, 과거 3년 일별 값 중 백분위(적자 PER 제외), WICS 대분류 중앙값 대비(%)
-- `price_trend`: 1주·1개월·3개월 수익률(%), 코스피·코스닥 대비 초과수익, 52주 위치. 변동성 `volatility_1m`·`volatility_3m`은 일별 로그수익률 표준편차 × √252(연율, 소수)로 계약서상 과거 변동성의 단일 계산 지점. `volatility_1m_market_threshold`는 그날 시세가 있는 종목들의 상위 20% 값(현재 시세는 T1만 적재되어 T1 기준)
-- `fundamental_trend`: 그날까지 공시된 최근 분기 매출·영업이익·순이익(연결 우선)과 전년 동기·직전 분기 대비 증감률. 기준이 적자면 증감률 대신 `…_note`에 흑자전환·적자지속
+- `price_trend`: 1주·1개월·3개월 수익률(`return_1w_pct` 등, %), 코스피·코스닥 수익률(`index_return_*_pct`)과 초과수익(`excess_return_*_pct`), 52주 위치. 표본이 모자라면 값을 null로 둠: 3개월 변동성은 수익률 55개, 1개월은 15개 미만일 때. 52주 값(`high_52w`·`low_52w`·`position_52w`·`drawdown_from_52w_high_pct`)은 거래일 252개 미만이면서 첫 종가부터 357일 미만일 때(상장 1년 전 등). 이때 `note_52w`에 사유를 담고, `sample_days_52w`·`sample_start_52w`는 늘 실음. 변동성 `volatility_1m`·`volatility_3m`은 일별 로그수익률 표준편차 × √252(연율, 소수)로 계약서상 과거 변동성의 단일 계산 지점. `volatility_1m_market_threshold`는 그날 시세가 있는 종목들의 상위 20% 값(현재 시세는 T1만 적재되어 T1 기준)
+- `fundamental_trend`: 그날까지 공시된 최근 분기 매출·영업이익·순이익(연결 우선)과 전년 동기·직전 분기 대비 증감률(`revenue_yoy_pct`·`revenue_qoq_pct` 등, %). 기준이 적자면 증감률 대신 `…_note`에 흑자전환·적자지속
 - `flow`: 외국인·기관·개인 순매수(5·20거래일 합계, 원), 20일 합계의 시가총액 대비(%), 공매도 거래 비중 평균·잔고 비중
+- 단위: 퍼센트 값은 이름이 `_pct`로 끝남(2026-11-27, 이전 이름 `return_1m`·`revenue_yoy` 등). 변동성은 소수, `position_52w`는 0–1. `operating_margin`·`dividend_yield`·`short_volume_ratio_20d`·`short_balance_ratio`는 `get_metric` 지표 ID와 같은 이름이라 그대로이고 단위는 %
 - 묶음마다 값을 못 내면 값은 `null`이고 `reason`(예: `no_data`)에 사유. 하나라도 값이 있으면 `available: true`
 - 조회 실패 시 예외 대신 네 묶음을 모두 비운 결과와 `"error": "snapshot_unavailable"`. 종목당 약 1초(저장하지 않고 부를 때 계산)
 

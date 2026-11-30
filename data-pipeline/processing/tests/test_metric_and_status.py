@@ -68,7 +68,7 @@ def test_financial_metric_is_point_in_time(monkeypatch):
     assert result["as_of"] == "2026-08-14"
     assert result["period"] == "2026Q2"
     assert "financials_as_of" in connection.queries[1][0]
-    assert connection.queries[1][1] == ("2026-09-01", "005930")
+    assert connection.queries[1][1] == ("2026-09-01", "005930", True)   # 부채비율은 재무상태표가 있는 분기로
 
 
 def test_roe_basis_explains_ttm(monkeypatch):
@@ -139,17 +139,18 @@ def test_short_balance_skips_unpublished_days(monkeypatch):
 
 
 def test_insider_metric_sums_recent_reports(monkeypatch):
-    connection = _use(monkeypatch, FakeConnection((-8499, date(2026, 11, 6), 16, True)))
+    connection = _use(monkeypatch, FakeConnection((-8499, date(2026, 11, 6), 16, True, date(2024, 11, 11))))
 
     result = get_metric("005930", "insider_net_shares_90d", "2026-11-08")
 
     assert (result["value"], result["unit"], result["as_of"]) == (-8499.0, "주", "2026-11-06")
-    assert result["basis"] == "최근 90일 임원·주요주주 주식수 증감 합계 (보고 16건)"
-    assert connection.queries[0][1] == ("005930", "005930", "insider", "2026-11-08", "2026-11-08", 90)
+    assert result["basis"] == "최근 90일 임원·주요주주 주식수 증감 합계 (증감 보고 16건)"
+    assert connection.queries[0][1] == ("005930", "insider", "005930", "insider", "2026-11-08", "2026-11-08", 90)
+    assert "<> 0" in str(connection.queries[0][0])   # 증감 0인 보고는 건수에서 뺀다
 
 
 def test_insider_metric_without_reports_is_zero_for_tracked_ticker(monkeypatch):
-    _use(monkeypatch, FakeConnection((None, None, 0, True)))
+    _use(monkeypatch, FakeConnection((None, None, 0, True, date(2024, 11, 11))))
 
     result = get_metric("005930", "insider_sell_reports_90d", "2026-11-08")
 
@@ -157,7 +158,7 @@ def test_insider_metric_without_reports_is_zero_for_tracked_ticker(monkeypatch):
 
 
 def test_insider_metric_for_untracked_ticker_is_no_data(monkeypatch):
-    _use(monkeypatch, FakeConnection((None, None, 0, False)))
+    _use(monkeypatch, FakeConnection((None, None, 0, False, date(2024, 11, 11))))
 
     result = get_metric("999999", "major_holder_ratio_change_90d", "2026-11-08")
 
@@ -208,7 +209,7 @@ STRUCTURED_ROW = (
     700, date(2026, 11, 6),    # flow
     0, None,                   # insider
     4, date(2026, 11, 1),      # sensitivity (요인 수)
-    True,
+    True, date(2026, 11, 23),  # sim_params 정상 여부, 판정에 쓴 파라미터 기준일
 )
 NO_DOCUMENTS = (0, None, 0, None, 0, None)
 STATUS_KEYS = {"ticker", "report_count", "news_count", "disclosure_count", "derived_snapshot_available"}
@@ -227,6 +228,7 @@ def test_status_follows_contract_and_keeps_previous_shape(monkeypatch):
     assert result["derived_snapshot_available"] is True   # 시세·재무가 있으면 계산 근거를 낼 수 있다
     assert result["collection_job_status"] is None
     assert result["simulation_ready"] is True
+    assert result["simulation_params_as_of"] == "2026-11-23"
     assert result["company"] == "삼성전자"
     assert result["as_of_dates"]["price"] == "2026-11-06"
     assert result["as_of_dates"]["financials"] == "2026-08-14"
@@ -292,6 +294,7 @@ def test_status_failure_is_not_reported_as_no_data(monkeypatch, caplog):
     assert (result["report_count"], result["news_count"], result["disclosure_count"]) == (None, None, None)
     assert result["derived_snapshot_available"] is None
     assert result["simulation_ready"] is None
+    assert result["simulation_params_as_of"] is None
     assert result["company"] is None
     assert set(result["available"]) == {"reports", "news", "disclosures", "price_data", "macro_data",
                                         "target_price_data"}
@@ -312,6 +315,43 @@ def test_status_reads_each_document_type_once(monkeypatch):
     get_available_data_status("005930")
 
     assert connection.queries[0][0].count("from document_chunks") == 3
+
+
+def test_simulation_ready_uses_params_on_or_before_as_of(monkeypatch):
+    # 버튼을 누를 때 토론 기준일로 다시 판정한다: 그날 이전 가장 최근 sim_params (#68, #99)
+    row = list(STRUCTURED_ROW)
+    row[15], row[16] = False, date(2026, 10, 21)   # 10/21 적합은 수렴 실패
+    connection = _use(monkeypatch, FakeConnection(tuple(row) + NO_DOCUMENTS))
+
+    result = get_available_data_status("005930", as_of="2026-10-25")
+
+    assert connection.queries[0][1] == {"ticker": "005930", "sim_as_of": "2026-10-25"}
+    assert result["simulation_ready"] is False
+    assert result["simulation_params_as_of"] == "2026-10-21"
+
+
+def test_simulation_ready_without_params_is_false_not_unknown(monkeypatch):
+    # 그날 이전 파라미터가 없으면 "모름"(null)이 아니라 시뮬레이션할 수 없음(false)
+    row = list(STRUCTURED_ROW)
+    row[15], row[16] = None, None
+    connection = _use(monkeypatch, FakeConnection(tuple(row) + NO_DOCUMENTS))
+
+    result = get_available_data_status("005930")
+
+    assert connection.queries[0][1]["sim_as_of"] is None   # as_of가 없으면 가장 최근 파라미터
+    assert result["simulation_ready"] is False
+    assert result["simulation_params_as_of"] is None
+    assert "error" not in result
+
+
+def test_status_rejects_bad_as_of_without_query(monkeypatch):
+    connection = _use(monkeypatch, FakeConnection())
+
+    result = get_available_data_status("005930", as_of="2026-13-01")
+
+    assert result["error"] == "invalid_date"
+    assert result["simulation_ready"] is None
+    assert connection.queries == []
 
 
 def test_metric_contract_lists_extra_fields():
@@ -387,13 +427,27 @@ def test_get_metrics_connection_failure_marks_every_metric(monkeypatch):
     assert [r["reason"] for r in results] == ["metric_unavailable", "metric_unavailable", "unknown_metric"]
 
 
+@pytest.mark.parametrize(("as_of", "reason"), [
+    ("2025-02-07", "partial_window"),   # 창 시작 2024-11-10 < 수집 시작 2024-11-11
+    ("2025-02-08", None),               # 창 시작이 수집 시작과 같으면 계산
+])
+def test_insider_window_before_collection_start_is_partial(monkeypatch, as_of, reason):
+    # 수집 시작 전 기간의 "보고 없음"을 0으로 세지 않는다 (#19 리뷰)
+    _use(monkeypatch, FakeConnection((None, None, 0, True, date(2024, 11, 11))))
+
+    result = get_metric("005930", "insider_net_shares_90d", as_of)
+
+    assert result["reason"] == reason
+    assert result["value"] == (None if reason else 0.0)
+
 
 @pytest.mark.parametrize("metric_id", ["per", "eps"])
 def test_empty_per_with_annual_loss_is_loss_making(monkeypatch, metric_id):
     # KRX는 직전 사업연도가 적자면 PER·EPS를 비운다. 그 이유를 재무로 확인해 알려 준다
     from decimal import Decimal
 
-    connection = _use(monkeypatch, FakeConnection((None, date(2026, 11, 23)), (2025, "CFS", Decimal("-977062000000"))))
+    connection = _use(monkeypatch, FakeConnection((None, date(2026, 11, 23)),
+                                                  (2025, "CFS", Decimal("-977062000000"), False)))
 
     result = get_metric("051910", metric_id, "2026-11-24")
 
@@ -403,8 +457,24 @@ def test_empty_per_with_annual_loss_is_loss_making(monkeypatch, metric_id):
     assert "financials_as_of" in str(connection.queries[1][0])   # 그날까지 접수된 재무만
 
 
+def test_owner_loss_explains_empty_per_even_if_total_is_profit(monkeypatch):
+    # LG에너지솔루션 2025: 당기순이익 +808억 원인데 지배주주 순이익 −1.07조 원 → KRX PER이 빈 이유가 적자(#41·#113 후속)
+    _use(monkeypatch, FakeConnection((None, date(2026, 11, 23)), (2025, "CFS", -1072810000000, True)))
+
+    result = get_metric("373220", "per", "2026-11-24")
+
+    assert (result["value"], result["reason"]) == (None, "loss_making")
+    assert result["basis"].startswith("직전 사업연도(2025) 지배주주 순이익 -1.07조 원")
+
+
+def test_annual_query_prefers_owners_net_income():
+    from processing.functions.get_metric import ANNUAL_NET_INCOME_QUERY
+
+    assert "net_income_owners" in ANNUAL_NET_INCOME_QUERY and "coalesce(owners_sum, net_sum)" in ANNUAL_NET_INCOME_QUERY
+
+
 @pytest.mark.parametrize("annual", [
-    (2025, "CFS", 80803000000),   # 당기순이익은 흑자(지배주주 몫만 적자일 수 있음)
+    (2025, "CFS", 80803000000, False),   # 지배주주 순이익이 없고 당기순이익은 흑자
     None,                          # 신규 상장이라 직전 사업연도가 없음
 ])
 def test_empty_per_without_confirmed_loss_stays_no_value(monkeypatch, annual):

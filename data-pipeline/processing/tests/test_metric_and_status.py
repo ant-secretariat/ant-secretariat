@@ -71,6 +71,15 @@ def test_financial_metric_is_point_in_time(monkeypatch):
     assert connection.queries[1][1] == ("2026-09-01", "005930", True)   # 부채비율은 재무상태표가 있는 분기로
 
 
+def test_daily_metric_ids_cover_everything_but_financials():
+    # 비교 모드 기준일 격차(#127 5번): 재무 지표만 공시 접수일 기준이고 나머지는 매일 바뀐다
+    from processing.functions.get_metric import DAILY_METRIC_IDS, FINANCIAL_METRICS, METRIC_IDS
+
+    assert DAILY_METRIC_IDS | set(FINANCIAL_METRICS) == set(METRIC_IDS)
+    assert not DAILY_METRIC_IDS & set(FINANCIAL_METRICS)
+    assert {"close", "per", "foreign_net_buy_20d", "short_balance_ratio", "insider_net_shares_90d"} <= DAILY_METRIC_IDS
+
+
 def test_roe_basis_explains_ttm(monkeypatch):
     row = (2026, 2, "OFS", date(2026, 8, 14), 31.1, 12.5, 98.67, 31.39, False)
     _use(monkeypatch, FakeConnection(row))

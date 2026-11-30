@@ -43,8 +43,8 @@ def garch_forecaster(refit_every: int = REFIT_EVERY, fit_window: int = FIT_WINDO
             return None
         params = {**fit["params_json"],
                   "next_variance": roll_forward_variance(fit["params_json"], past_returns[fit_end:origin])}
-        paths = garch.simulate_paths(params, horizon=horizon, n_paths=n_paths, seed=int(rng.integers(2**31)))
-        return paths[:, -1]
+        # 경로 전체를 준다(누적 % 로그수익률). 평가 도구가 30일 끝값과 경로 위험(30일 안 −10%)을 같이 본다
+        return garch.simulate_paths(params, horizon=horizon, n_paths=n_paths, seed=int(rng.integers(2**31)))
 
     forecast.lookback = fit_window
     return forecast

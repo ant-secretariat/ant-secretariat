@@ -21,6 +21,10 @@
 - 90% 구간 적중률(5–95% 분위수 안): 참고 범위 86–94%, 80% 미만이나 97% 초과면 보정이 필요한 것으로 본다
 - 하방 5% 선 위반율(실제 < 5% 분위수): 10%를 넘으면 하방 위험 과소평가로 점검
 - 50% 구간 적중률(25–75%), CRPS(분포 전체의 오차, 작을수록 좋음, 단위는 % 로그수익률)
+- 상방 5% 선 위반율(실제 > 95% 분위수). 평균 0 고정이라 상승장에서 위로 벗어나는 정도를 따로 본다
+- **경로 위험(30일 안 −10% 이하 확률):** 화면에 나가는 위험 지표(기획서 4절). 예측기가 경로(n_paths × 30)를 주면
+  경로 중 한 번이라도 누적 수익률이 −10% 이하로 내려간 비율을 확률로 보고, 실제 30일 경로가 내려갔는지와 비교한다.
+  브라이어 점수(작을수록 좋음), 평균 예측 확률 vs 실제 발생률, 기후값(전체 발생률을 늘 쓰는 예측) 대비 개선(BSS)
 - 종목당 겹치지 않는 구간이 적어(시세 3년이면 약 16개) 적중률 오차가 크다. 합격선이 아니라 참고 범위다.
 
 데이터 처리
@@ -56,15 +60,18 @@ LOWER_VIOLATION_ALERT = 10.0                # 하방 5% 선 위반율이 이보�
 DEFAULT_TICKERS = ["005930", "000660", "373220", "207940", "005380",
                    "105560", "035420", "012450", "051910", "329180"]
 
+DROP_LEVEL = math.log(0.9) * 100        # 누적 −10%에 해당하는 % 로그수익률(경로 위험 기준)
+
 Forecaster = Callable[[np.ndarray, int, int, np.random.Generator], np.ndarray]
 
 
 def baseline_forecaster(lookback: int = BASELINE_LOOKBACK) -> Forecaster:
-    """단순 기준선: 최근 lookback거래일 실현 변동성을 고정한 정규분포. 30일 누적은 N(0, σ²·h)."""
+    """단순 기준선: 최근 lookback거래일 실현 변동성을 고정한 정규분포. 하루씩 N(0, σ²)를 이어 붙인 경로(30일 누적은 N(0, σ²·h)).
+    경로를 주는 이유는 경로 위험(30일 안 −10% 이하) 비교 때문이다."""
     def forecast(past_returns: np.ndarray, horizon: int, n_paths: int, rng: np.random.Generator) -> np.ndarray:
         recent = past_returns[-lookback:]
         sigma = float(np.std(recent, ddof=1))
-        return rng.normal(0.0, sigma * math.sqrt(horizon), size=n_paths)
+        return rng.normal(0.0, sigma, size=(n_paths, horizon)).cumsum(axis=1)
     forecast.lookback = lookback  # 이상 수익률 검사에 쓰는 과거 구간 길이
     return forecast
 
@@ -104,6 +111,8 @@ class Window:
     observed: float        # 실제 30거래일 누적 % 로그수익률
     quantiles: dict        # 5·25·50·75·95 분위수
     crps: float
+    p_drop: float | None = None     # 예측: 30일 안 누적 −10% 이하로 내려갈 확률(경로를 준 예측기만)
+    dropped: bool | None = None     # 실제: 30일 경로 중 누적 −10% 이하로 내려갔는지
 
 
 def walk_forward(
@@ -131,9 +140,16 @@ def walk_forward(
         if samples is None:   # 모델이 그 시점에 예측하지 못함(GARCH 수렴 실패 등)
             skipped_model += 1
             continue
-        observed = float(returns[origin:origin + horizon].sum())
+        samples = np.asarray(samples, dtype=float)
+        p_drop = None
+        if samples.ndim == 2:   # 경로(n_paths × horizon, 누적 % 로그수익률)
+            p_drop = float((samples.min(axis=1) <= DROP_LEVEL).mean())
+            samples = samples[:, -1]
+        path = np.cumsum(returns[origin:origin + horizon])
+        observed = float(path[-1])
         quantiles = {q: float(v) for q, v in zip((5, 25, 50, 75, 95), np.percentile(samples, [5, 25, 50, 75, 95]))}
-        windows.append(Window(origin, observed, quantiles, crps_from_samples(samples, observed)))
+        windows.append(Window(origin, observed, quantiles, crps_from_samples(samples, observed),
+                              p_drop, bool(path.min() <= DROP_LEVEL)))
     return {"windows": windows, "skipped_abnormal": skipped, "skipped_model": skipped_model}
 
 
@@ -147,8 +163,28 @@ def summarize(windows: list[Window]) -> dict:
         hits = sum(1 for w in windows if w.quantiles[low] <= w.observed <= w.quantiles[high])
         result[f"coverage_{name}"] = round(100 * hits / n, 1)
     result["lower_5_violation"] = round(100 * sum(1 for w in windows if w.observed < w.quantiles[5]) / n, 1)
+    result["upper_5_violation"] = round(100 * sum(1 for w in windows if w.observed > w.quantiles[95]) / n, 1)
     result["crps"] = round(float(np.mean([w.crps for w in windows])), 3)
+    result.update(path_risk([w for w in windows if w.p_drop is not None]))
     return result
+
+
+def path_risk(windows: list[Window]) -> dict:
+    """30일 안 −10% 이하 확률의 정직성. 브라이어 점수, 평균 예측 확률, 실제 발생률, 기후값 대비 개선(BSS).
+    기후값은 같은 구간의 실제 발생률을 늘 예측했다고 보는 기준(사후에 안 값이라 이기기 어려운 쪽)."""
+    if not windows:
+        return {}
+    p = np.array([w.p_drop for w in windows])
+    o = np.array([1.0 if w.dropped else 0.0 for w in windows])
+    brier = float(np.mean((p - o) ** 2))
+    climatology = float(np.mean((o.mean() - o) ** 2))
+    return {
+        "drop_n": len(windows),
+        "drop_brier": round(brier, 4),
+        "drop_mean_p": round(100 * float(p.mean()), 1),
+        "drop_rate": round(100 * float(o.mean()), 1),
+        "drop_bss": round(1 - brier / climatology, 3) if climatology > 0 else None,
+    }
 
 
 def judge(summary: dict) -> list[str]:

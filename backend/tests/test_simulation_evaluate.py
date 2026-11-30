@@ -149,3 +149,40 @@ def test_compare_uses_only_common_windows():
         del em.FORECASTERS["test_none"]
     assert result["results"]["baseline"]["n"] == result["results"]["test_none"]["n"] == result["common_windows"]
     assert result["dropped_not_common"] > 0
+
+
+# ---- 경로 위험: 30일 안 −10% 이하 확률 ----
+
+def test_path_risk_marks_drop_inside_window_even_if_it_recovers():
+    from agents.simulation.evaluate_model import DROP_LEVEL
+
+    # 중간에 −12%까지 내려갔다가 끝은 0으로 돌아온 구간 → 실제 발생(1)
+    returns = np.zeros(300)
+    returns[260] = -12.0
+    returns[262] = 12.0
+    result = walk_forward(returns, lambda past, h, n, rng: np.zeros((n, h)), horizon=30, step=30,
+                          min_history=250, n_paths=10)
+    w = [w for w in result["windows"] if w.origin_index == 250][0]
+    assert w.dropped is True and w.observed == pytest.approx(0.0) and w.p_drop == 0.0
+    assert DROP_LEVEL == pytest.approx(-10.536, abs=0.001)
+
+
+def test_path_risk_scores():
+    from agents.simulation.evaluate_model import path_risk
+
+    windows = [Window(0, 0.0, {}, 0.0, 0.2, True), Window(1, 0.0, {}, 0.0, 0.2, False),
+               Window(2, 0.0, {}, 0.0, 0.2, False), Window(3, 0.0, {}, 0.0, 0.2, False)]
+    r = path_risk(windows)
+    assert r["drop_brier"] == pytest.approx((0.64 + 0.04 * 3) / 4)
+    assert (r["drop_mean_p"], r["drop_rate"]) == (20.0, 25.0)
+    assert r["drop_bss"] == pytest.approx(1 - 0.19 / 0.1875, abs=1e-3)
+    assert path_risk([]) == {}
+
+
+def test_baseline_path_risk_is_calibrated_on_iid_normal():
+    # 변동성이 일정한 정규 수익률이면 기준선의 −10% 확률이 실제 발생률과 비슷해야 한다(도구 검증)
+    returns = np.random.default_rng(7).normal(0, 2.0, size=6000)
+    summary = summarize(walk_forward(returns, baseline_forecaster(), step=5, n_paths=2000)["windows"])
+    assert summary["drop_n"] > 1000
+    assert abs(summary["drop_mean_p"] - summary["drop_rate"]) < 4
+

@@ -99,7 +99,7 @@ def get_agent_context(
     data_tier는 null이고 error="data_status_unavailable"이다(근거 종류를 모르는데 정하지 않는다).
     data_status에 이미 가진 get_available_data_status 결과(또는 resolve_company의 data_status)를 넘기면
     상태를 다시 조회하지 않는다. 아젠다마다 부를 때 같은 조회(종목당 약 0.3~1초)가 반복되지 않게 하려는 것이다.
-    intent는 아젠다 ID(AgendaId)이고 결과에 그대로 담는다. 아직 묶음 내용을 바꾸지는 않는다.
+    intent는 아젠다 ID(AgendaId)이고 결과에 그대로 담는다. debate에서는 intent에 따라 묶음 내용이 달라진다(아래, #84).
     잘못된 intent는 호출 코드의 실수라 ValueError를 낸다(agent_type 오류의 error dict는 기존 호출 호환용).
     relational_db·embedding_model·vector_db 인자는 기존 호출을 깨지 않으려고 받기만 한다(없어도 된다).
     as_of(YYYY-MM-DD)를 주면 묶음 안의 모든 조회(목표가·시세·매크로·문서 검색)가 그날까지 알 수 있던 값만 쓴다.

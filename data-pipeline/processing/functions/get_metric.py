@@ -48,6 +48,10 @@ INSIDER_METRICS = {
 METRIC_IDS = sorted([
     *MARKET_METRICS, *PRICE_METRICS, *FINANCIAL_METRICS, *FLOW_METRICS, *INSIDER_METRICS, "short_balance_ratio",
 ])
+# 기준일(as_of)이 매일 바뀌는 지표: 시세·밸류에이션(그날 직전 거래일), 수급·공매도(최근 20거래일), 지분공시(최근 90일 창).
+# 재무 지표(FINANCIAL_METRICS)만 분기 공시 접수일이 기준일이다. 비교 모드에서 종목별 근거 기준일(as_of_dates)을 셀 때
+# 이 지표들을 빼야 두 종목이 늘 같은 날짜로 나오지 않는다(#127 5번). 지표를 새로 더하면 위 묶음에 넣는 것만으로 맞춰진다
+DAILY_METRIC_IDS = frozenset([*MARKET_METRICS, *PRICE_METRICS, *FLOW_METRICS, *INSIDER_METRICS, "short_balance_ratio"])
 # 사람이 읽는 지표 이름. 토론 근거 제목 등에 쓴다
 METRIC_NAMES = {
     "per": "PER(주가수익비율)",

@@ -1137,9 +1137,9 @@ x-internal-functions:
     키워드를 씁니다: 키워드 검색은 질문 + 키워드, 의미 검색은 질문만, 질문이 없으면 둘 다 키워드라 질문이 없어도 `documents`가 있습니다.
     아젠다의 문서 종류마다 따로 찾아 5개를 나누고(예: 리포트 3 + 뉴스 2), 한 문서는 최대 2조각입니다. 아젠다의 지표 목록 `metrics`도
     줍니다: 항목은 `MetricValue` + `name` + `chunk_id`(`metric:{종목}:{지표}:{지표의 as_of}`)이고 값이 없는 지표도 사유와 함께 둡니다. 아젠다 블록
-    (valuation `target_price`·`financials`, growth `financials`, risk·shareholder_return `disclosures`, macro `macro`·`index`·`sensitivities`)도
-    최상위 키로 주고, 블록마다 `chunk_id`(`block:{종목}:{블록}:{블록 기준일}`)·`as_of`·`source`가 있습니다. 이때는 목표가 전체 이력(`target_prices`)과
-    매크로 전체 이력(`macro_data`)을 넣지 않습니다. 아젠다 문서 검색이 0건이면 다른 문서 종류로 넓혀 찾고 `documents.widened`를 true로 둡니다(#84).'
+    도 최상위 키로 주고, 블록마다 `chunk_id`(`block:{종목}:{블록}:{블록 기준일}`)·`as_of`·`source`가 있습니다. 아젠다별 지표·블록 이름은
+    `GetAgentContextOutput` 설명의 표에 있습니다. 이때는 목표가 전체 이력(`target_prices`)과 매크로 전체 이력(`macro_data`)을 넣지 않습니다.
+    아젠다 문서 검색이 0건이면 다른 문서 종류로 넓혀 찾고 `documents.widened`를 true로 둡니다(#84).'
 - name: get_financials
   agent: 데이터 에이전트
   summary: 재무제표 조회
@@ -4082,12 +4082,219 @@ components:
           description: 이 날까지 알 수 있던 값만 씁니다. 없으면 오늘(KST)입니다.
     GetAgentContextOutput:
       type: object
+      description: |
+        에이전트별 근거 묶음입니다(#84). 공통 키는 항상 있고, 나머지는 `agent_type`과 `intent`에 따라 다릅니다.
+
+        | 경우 | 키 |
+        | --- | --- |
+        | `debate` + `intent` | `metrics`, 아젠다 블록(아래 표), `documents` |
+        | `debate`, `intent` 없음 | `target_prices`, `macro_data`, `documents`(`query`가 있을 때만) |
+        | `simulation` | `target_prices`, `price_data`, `macro_data`, `index_data`, `sim_params_as_of`, `simulation_ready` |
+        | `trend_report` | `target_prices`, `price_data`, `macro_data`, `report_documents`·`news_documents`(`query`가 있을 때만, 각 15개) |
+
+        **토론 아젠다별 지표·블록**
+
+        | intent | `metrics`의 `metric_id` | 블록 |
+        | --- | --- | --- |
+        | `valuation` | `per`, `pbr`, `eps`, `bps`, `roe_ttm`, `operating_margin`, `close`, `market_cap` | `valuation`, `target_price`, `financials`, `price_trend` |
+        | `growth` | `revenue_growth_yoy`, `operating_margin`, `roe_ttm` | `fundamental_trend`, `financials` |
+        | `risk` | `debt_ratio`, `short_volume_ratio_20d`, `short_balance_ratio`, `insider_net_shares_90d`, `insider_sell_reports_90d`, `major_holder_ratio_change_90d`, `foreign_net_buy_20d` | `price_trend`, `disclosures` |
+        | `flow` | `foreign_net_buy_20d`, `inst_net_buy_20d`, `individual_net_buy_20d`, `short_volume_ratio_20d`, `short_balance_ratio` | `flow` |
+        | `shareholder_return` | `dividend_yield`, `dps`, `eps`, `close` | `disclosures`(주주환원 공시만) |
+        | `macro` | (없음) | `macro`, `index`, `sensitivities` |
+
+        - 계산 근거 블록(`valuation`, `fundamental_trend`, `price_trend`, `flow`)은 그 아젠다의 `metrics`에 이미 있는 값을 빼고 줍니다.
+          빠진 칸을 설명하는 `basis` 문장도 뺍니다.
+        - 이 표에 없는 블록 이름은 오지 않습니다. 지표·블록을 더하거나 빼면 이 표를 같이 고칩니다.
       required:
+      - ticker
+      - agent_type
+      - intent
+      - as_of
       - data_tier
       additionalProperties: true
       properties:
+        ticker:
+          $ref: '#/components/schemas/TickerValue'
+        agent_type:
+          type: string
+        intent:
+          oneOf:
+          - $ref: '#/components/schemas/AgendaId'
+          - type: 'null'
+        as_of:
+          type: string
+          format: date
+          description: 요청 기준일입니다. 입력에 없으면 오늘(KST)입니다. 블록·지표는 각자 실제로 쓴 데이터의 날짜를 따로 가집니다.
         data_tier:
-          $ref: '#/components/schemas/DataTier'
+          oneOf:
+          - $ref: '#/components/schemas/DataTier'
+          - type: 'null'
+          description: 데이터 상태 조회에 실패하면 null이고 `error`가 `data_status_unavailable`입니다.
+        error:
+          type:
+          - string
+          - 'null'
+          description: 상태 조회 실패(`data_status_unavailable`)나 지원하지 않는 `agent_type`일 때만 있습니다.
+        metrics:
+          type: array
+          description: '`debate` + `intent`일 때 그 아젠다의 지표 목록입니다. 값이 없는 지표도 빼지 않고 `value: null`과 `reason`을 둡니다.'
+          items:
+            $ref: '#/components/schemas/AgentContextMetric'
+        documents:
+          $ref: '#/components/schemas/AgentContextDocuments'
+        valuation:
+          $ref: '#/components/schemas/AgentContextBlock'
+        fundamental_trend:
+          $ref: '#/components/schemas/AgentContextBlock'
+        price_trend:
+          $ref: '#/components/schemas/AgentContextBlock'
+        flow:
+          $ref: '#/components/schemas/AgentContextBlock'
+        target_price:
+          $ref: '#/components/schemas/AgentContextBlock'
+        financials:
+          $ref: '#/components/schemas/AgentContextBlock'
+        disclosures:
+          $ref: '#/components/schemas/AgentContextBlock'
+        macro:
+          $ref: '#/components/schemas/AgentContextBlock'
+        index:
+          $ref: '#/components/schemas/AgentContextBlock'
+        sensitivities:
+          $ref: '#/components/schemas/AgentContextBlock'
+        target_prices:
+          type: object
+          description: 목표가 전체 이력(`get_target_price_data` 결과). `debate` + `intent`에는 없습니다.
+        price_data:
+          type: object
+          description: 시세(`get_price_data` 결과).
+        macro_data:
+          type: object
+          description: 매크로 전체 이력(`get_macro_data` 결과). `debate` + `intent`에는 없습니다.
+        index_data:
+          type: object
+          description: '`simulation`만. 코스피·코스닥 일별 종가 최근 750거래일(`get_index_data` 결과).'
+        sim_params_as_of:
+          type:
+          - string
+          - 'null'
+          format: date
+          description: '`simulation`만. `as_of` 이전 가장 최근 시뮬레이션 파라미터의 기준일입니다.'
+        simulation_ready:
+          type:
+          - boolean
+          - 'null'
+          description: '`simulation`만. `DataStatus.simulation_ready`와 같은 규칙입니다. 조회에 실패하면 null이고 `sim_params_error`가 있습니다.'
+        report_documents:
+          type: object
+          description: '`trend_report`만. 리포트 검색 결과(`search_documents` 결과).'
+        news_documents:
+          type: object
+          description: '`trend_report`만. 뉴스 검색 결과(`search_documents` 결과).'
+    AgentContextMetric:
+      description: '`MetricValue`에 지표 이름과 근거 ID를 붙인 것입니다.'
+      allOf:
+      - $ref: '#/components/schemas/MetricValue'
+      - type: object
+        required:
+        - name
+        - chunk_id
+        properties:
+          name:
+            type: string
+            description: 지표 이름(한국어)
+          chunk_id:
+            type: string
+            description: '근거 ID `metric:{종목}:{지표}:{지표의 as_of}`'
+            examples:
+            - metric:005930:per:2026-11-21
+    AgentContextBlock:
+      type: object
+      description: |
+        아젠다 블록 하나입니다. 공통 키 외의 값은 블록마다 다르고, 출처 함수(`source`)의 결과에서 옵니다.
+        - 조회 실패: `error`가 있고 `chunk_id`는 null
+        - 값 없음: `reason`이 `no_data`이고 `chunk_id`는 null
+      required:
+      - source
+      - as_of
+      - chunk_id
+      additionalProperties: true
+      properties:
+        source:
+          type: string
+          description: 출처 함수 이름(예 `get_derived_snapshot`, `get_target_price_data`)
+        as_of:
+          type:
+          - string
+          - 'null'
+          format: date
+          description: 블록이 실제로 쓴 데이터의 날짜입니다. 요청 기준일과 다를 수 있습니다.
+        chunk_id:
+          type:
+          - string
+          - 'null'
+          description: '근거 ID `block:{종목}:{블록}:{블록의 as_of}`'
+          examples:
+          - block:005930:flow:2026-11-21
+        basis:
+          type: string
+          description: 계산 근거 블록의 계산 방법 설명입니다.
+        reason:
+          type:
+          - string
+          - 'null'
+        error:
+          type: string
+    AgentContextDocuments:
+      type: object
+      description: |
+        문서 근거입니다. `debate` + `intent`이면 아래 키가 모두 있습니다.
+        - 키워드 검색은 질문 + 아젠다 키워드, 의미 검색은 질문만, 질문이 없으면 둘 다 아젠다 키워드입니다.
+        - 아젠다의 문서 종류마다 따로 찾아 5개를 나누고, 한 문서는 최대 2조각입니다.
+        `intent`가 없으면 `search_documents` 결과 그대로입니다.
+      additionalProperties: true
+      properties:
+        query:
+          type:
+          - string
+          - 'null'
+          description: 의미 검색에 쓴 검색어
+        keyword_query:
+          type:
+          - string
+          - 'null'
+          description: 키워드 검색에 쓴 검색어
+        ticker:
+          $ref: '#/components/schemas/TickerValue'
+        document_types:
+          type: array
+          items:
+            type: string
+        results:
+          type: array
+          items:
+            type: object
+            additionalProperties: true
+        mode:
+          type:
+          - string
+          - 'null'
+          description: 검색 방식. 종류마다 다르면 낮은 쪽(`bm25`)을 적습니다.
+        widened:
+          type: boolean
+          description: 아젠다의 문서 종류에서 0건이라 다른 종류로 넓혀 찾았는지
+        widened_types:
+          type: array
+          items:
+            type: string
+        reason:
+          type: string
+          description: 한 종류라도 검색에 실패하면 `search_unavailable`
+        failed_types:
+          type: array
+          items:
+            type: string
     GetFinancialsInput:
       type: object
       required:

@@ -389,6 +389,11 @@ def _derived_block(ticker: str, name: str, intent: str, snapshot: dict) -> dict:
         if key in skip:
             skip.update(companions)
     content = {key: value for key, value in group.items() if key not in skip}
+    # 설명(basis)에서도 블록에서 뺀 값을 다루는 문장은 뺀다(#133 리뷰). 읽는 쪽이 없는 값의 설명을 보지 않게
+    removed = {key for key in group if key in skip and key not in ("as_of", "reason")}
+    if removed and isinstance(content.get("basis"), str):
+        sentences = [s for s in content["basis"].split(". ") if not any(key in s for key in removed)]
+        content["basis"] = ". ".join(sentences)
     # fundamental_trend는 as_of 대신 공시 접수일(disclosed_at)이 그 묶음의 기준일이다
     block_as_of = (group.get("as_of") or group.get("disclosed_at")) if group.get("reason") is None else None
     return _block(ticker, name, source, block_as_of, content)

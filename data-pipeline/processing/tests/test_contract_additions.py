@@ -651,3 +651,27 @@ def test_tier_counts_query_filters_by_published_at():
 
     assert TIER_AS_OF_QUERY.count("published_at <= %(as_of)s") == 3
     assert "trade_date <= %(as_of)s::date" in TIER_AS_OF_QUERY and "rcept_dt <= %(as_of)s::date" in TIER_AS_OF_QUERY
+
+
+def test_derived_basis_keeps_sentences_of_remaining_fields():
+    # growth 아젠다는 operating_margin을 빼도 증감률·공시 접수일 설명은 남아야 한다(#144 리뷰)
+    from processing.functions.get_agent_context import _derived_block
+    from processing.functions.get_derived_snapshot import fundamental_trend
+    from datetime import date
+
+    group = fundamental_trend([{"fiscal_year": 2026, "quarter": 3, "fs_div": "CFS", "rcept_dt": date(2026, 11, 14),
+                                "revenue": 100, "operating_income": 20, "net_income": 10}])
+    block = _derived_block("005930", "fundamental_trend", "growth", {"fundamental_trend": group})
+    assert "operating_margin" not in block and "operating_margin" not in block["basis"]
+    assert "전년 동기(yoy)" in block["basis"] and "공시 접수일 기준" in block["basis"]
+
+
+def test_derived_basis_matches_exact_field_names_only():
+    # per를 빼도 per_percentile_3y를 설명하는 문장은 지우지 않는다(부분 문자열로 찾지 않음, #144 리뷰)
+    from processing.functions.get_agent_context import _derived_block
+
+    group = {"per": 12.0, "per_percentile_3y": 40.0, "as_of": "2026-11-07", "reason": None,
+             "basis": "per는 그날 값. per_percentile_3y는 과거 3년 중 위치(%)"}
+    block = _derived_block("005930", "valuation", "valuation", {"valuation": group})
+    assert block["basis"] == "per_percentile_3y는 과거 3년 중 위치(%)"
+

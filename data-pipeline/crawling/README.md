@@ -182,6 +182,8 @@ python main.py --run-once --source naver --include-price-data --include-macro-da
 ECOS 수집에는 `ECOS_API_KEY`가 필요합니다. 네트워크가 없는 테스트 환경에서는 `.env`에서 `PRICE_DATA_PROVIDER=mock`,
 `MACRO_DATA_PROVIDER=mock`으로 바꿀 수 있습니다. 추후 한국투자 Open API 같은 provider로 교체할 수 있도록 `collectors/`에 provider 경계를 두었습니다.
 
+DB 연결은 `crawling.db.postgres.connect()` 하나로 열고, 프로세스 전체 동시 연결 수에 상한이 있습니다(`DB_MAX_CONNECTIONS`, 기본 20. 다 차면 `DB_CONNECT_WAIT_SECONDS`(기본 30초)까지 기다린 뒤 `RuntimeError`). 토론 job 하나(아젠다 묶음 3개 동시)가 순간 약 16개를 엽니다. 연결은 꼭 `with connect() as c:`로 열어야 자리가 돌아옵니다.
+
 Supabase `macro_data` 테이블 적재(`SUPABASE_DB_URL`, `ECOS_API_KEY` 필요):
 
 ```bash

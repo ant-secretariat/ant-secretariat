@@ -6,7 +6,7 @@ from agents.debate_renewal.schemas import (
     OverallVerdict, Score, Scope, UserProfile,
 )
 from agents.debate_renewal.validation import check_l1
-from agents.debate_renewal.validation.l1 import find_forbidden
+from verification.text_rules import find_forbidden
 
 
 def claim(cid, text="영업이익이 늘었다", ev=("S1",)):

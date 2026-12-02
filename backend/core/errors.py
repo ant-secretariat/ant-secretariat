@@ -5,7 +5,7 @@
   `detail`은 지금처럼 사용자 문구 문자열이라 기존 프런트(`body.detail`)와 호환된다.
 - 예상하지 못한 예외는 500 `internal_error`로 내보내고, 내부 메시지는 응답에 싣지 않고 로그에만 남긴다.
 
-코드별 HTTP 상태와 next_action은 계약서 OQ-2(정책표)가 확정되면 맞춘다.
+코드별 HTTP 상태와 next_action은 사유 정책표(contracts.envelope.REASON_POLICY)에서 읽는다.
 """
 from __future__ import annotations
 
@@ -17,6 +17,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from contracts.envelope import REASON_POLICY, make_reason
 from core.logging_setup import trace_id_var
 
 logger = logging.getLogger(__name__)
@@ -25,48 +26,70 @@ PROBLEM_MEDIA_TYPE = "application/problem+json"
 
 
 class AppError(Exception):
-    """사용자에게 보여 줄 수 있는 오류. message는 사용자 문구다."""
+    """사용자에게 보여 줄 수 있는 오류. message는 사용자 문구, payload는 next_action.payload다.
+    HTTP 상태와 다음 행동은 code로 정책표에서 읽는다."""
 
-    status = 500
     code = "internal_error"
-    next_action: dict[str, Any] = {"type": "retry"}
 
-    def __init__(self, message: str):
+    def __init__(self, message: str, **payload: Any):
         super().__init__(message)
         self.message = message
+        self.payload = payload
+
+    @property
+    def status(self) -> int:
+        return REASON_POLICY[self.code].http_status
+
+    @property
+    def headers(self) -> dict[str, str]:
+        return {}
 
 
 # ValueError도 상속해서, 이 오류를 ValueError로 잡던 기존 호출부·테스트가 그대로 동작하게 한다
 class InvalidRequestError(AppError, ValueError):
-    status = 422
     code = "invalid_request"
-    next_action = {"type": "fix_input"}
 
 
 class NotFoundError(AppError, ValueError):
-    # 사용자·작업 모두 이 코드를 쓴다. 대상별 코드는 정책표(OQ-2) 확정 후 나눈다
-    status = 404
+    # 사용자 조회 404도 이 코드를 같이 쓴다. 세션 도입 후 401 unauthenticated로 바뀐다(기획서 4.1)
     code = "job_not_found"
-    next_action = {"type": "fix_input"}
 
 
 class CompanyNotFoundError(AppError):
-    # 계약서는 이 거절을 200 봉투(status=rejected)로 보낸다. 봉투로 옮기기 전까지는 Problem으로 보낸다
-    status = 422
+    # 계약은 이 거절을 200 봉투(rejected)로 보낸다. 관문1(resolve_companies)로 옮기기 전까지만 422 Problem
     code = "company_not_found"
-    next_action = {"type": "rephrase_company"}
+
+    @property
+    def status(self) -> int:
+        return 422
 
 
 class UpstreamUnavailableError(AppError):
-    status = 503
     code = "upstream_unavailable"
-    next_action = {"type": "retry"}
 
 
-def problem(status: int, code: str, message: str, next_action: dict[str, Any]) -> JSONResponse:
+class ConcurrentJobLimitError(AppError):
+    code = "concurrent_job_limit"
+
+
+class InvalidJobStateError(AppError):
+    code = "invalid_job_state"
+
+
+class RateLimitedError(AppError):
+    code = "rate_limited"
+
+    @property
+    def headers(self) -> dict[str, str]:
+        return {"Retry-After": str(self.payload["retry_after_seconds"])}
+
+
+def problem(status: int, code: str, message: str, next_action: dict[str, Any],
+            headers: dict[str, str] | None = None) -> JSONResponse:
     return JSONResponse(
         status_code=status,
         media_type=PROBLEM_MEDIA_TYPE,
+        headers=headers,
         content={
             "type": f"urn:ant-secretariat:problem:{code}",
             "title": code,
@@ -82,7 +105,8 @@ def problem(status: int, code: str, message: str, next_action: dict[str, Any]) -
 async def _app_error(_: Request, exc: AppError) -> JSONResponse:
     log = logger.error if exc.status >= 500 else logger.info
     log("%s(%s): %s", exc.code, exc.status, exc.message)
-    return problem(exc.status, exc.code, exc.message, exc.next_action)
+    reason = make_reason(exc.code, exc.message, **exc.payload)
+    return problem(exc.status, exc.code, exc.message, reason["next_action"], exc.headers)
 
 
 async def _validation_error(_: Request, exc: RequestValidationError) -> JSONResponse:

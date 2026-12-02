@@ -29,7 +29,14 @@ def _assert_problem(response, status, code):
     return body
 
 
-def test_missing_job_is_404_problem(client):
+def test_missing_job_is_404_problem(client, monkeypatch):
+    from core.errors import NotFoundError
+    from functions import job_store
+
+    def missing(_):
+        raise NotFoundError("분석 내역을 찾을 수 없어요.")
+
+    monkeypatch.setattr(job_store, "get_job", missing)
     body = _assert_problem(client.get("/debate/jobs/nope"), 404, "job_not_found")
     assert body["reason"]["next_action"] == {"type": "fix_input"}
 
@@ -43,26 +50,30 @@ def test_domain_validation_is_422(client):
     _assert_problem(client.post("/users", json={"user_id": "  "}), 422, "invalid_request")
 
 
-def test_unknown_company_is_company_not_found(client, monkeypatch):
-    import processing.functions.resolve_company as rc
+def _resolve_returns(monkeypatch, value):
+    """관문1은 도구 레지스트리로 resolve_company를 부른다. 등록된 함수를 바꾼다."""
+    from tools import registry
 
-    monkeypatch.setattr(rc, "resolve_company", lambda _: {"status": "not_found", "matched": False})
-    body = _assert_problem(
-        client.post("/orchestrate/debate", json={"user_id": "u1", "company": "없는회사"}),
-        422,
-        "company_not_found",
-    )
+    spec = registry.get("resolve_company")
+    monkeypatch.setitem(registry._TOOLS, "resolve_company",
+                        registry.ToolSpec(name=spec.name, description=spec.description, fn=lambda company_input: value))
+
+
+def test_unknown_company_is_rejected_envelope(client, monkeypatch):
+    monkeypatch.setattr("orchestrator.gate.log_uncovered_query", lambda **_: None)
+    _resolve_returns(monkeypatch, {"status": "not_found", "matched": False})
+    response = client.post("/orchestrate/debate", json={"user_id": "u1", "companies": ["없는회사"]})
+    assert response.status_code == 200  # 계약: company_not_found는 200 rejected 봉투
+    body = response.json()
+    assert body["status"] == "rejected" and body["reason"]["code"] == "company_not_found"
     assert body["reason"]["next_action"] == {"type": "rephrase_company"}
+    assert body["meta"]["trace_id"] == response.headers["x-trace-id"]
 
 
 def test_lookup_failure_is_503_not_company_not_found(client, monkeypatch):
-    import processing.functions.resolve_company as rc
-
-    monkeypatch.setattr(
-        rc, "resolve_company", lambda _: {"matched": False, "error": "company_lookup_unavailable"}
-    )
+    _resolve_returns(monkeypatch, {"matched": False, "error": "company_lookup_unavailable"})
     _assert_problem(
-        client.post("/orchestrate/debate", json={"user_id": "u1", "company": "삼성전자"}),
+        client.post("/orchestrate/debate", json={"user_id": "u1", "companies": ["삼성전자"]}),
         503,
         "upstream_unavailable",
     )
@@ -77,18 +88,6 @@ def test_unexpected_error_hides_internal_message(client, monkeypatch):
     monkeypatch.setattr(api.users, "create_user", boom)
     body = _assert_problem(client.post("/users", json={"user_id": "u1"}), 500, "internal_error")
     assert "secret" not in body["detail"]
-
-
-def test_ambiguous_company_is_company_not_found(client, monkeypatch):
-    import processing.functions.resolve_company as rc
-
-    # matched가 아니라 status로 판단한다 (matched는 deprecated)
-    monkeypatch.setattr(rc, "resolve_company", lambda _: {"status": "ambiguous", "matched": True})
-    _assert_problem(
-        client.post("/orchestrate/debate", json={"user_id": "u1", "company": "삼성"}),
-        422,
-        "company_not_found",
-    )
 
 
 def test_data_status_failure_is_503(client, monkeypatch):

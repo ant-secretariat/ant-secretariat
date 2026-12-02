@@ -157,6 +157,9 @@ class Worker:
 
 
 async def main() -> None:
+    from orchestrator.debate import run_debate_job
+
+    HANDLERS["debate"] = run_debate_job
     worker = Worker()
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGTERM, signal.SIGINT):

@@ -4,6 +4,7 @@
 
     python -m agents.simulation.evaluate_model                          # 기본 10종목, 단순 기준선
     python -m agents.simulation.evaluate_model --tickers 005930 000660 --out eval.json
+    python -m agents.simulation.evaluate_model --compare baseline baseline_250 garch   # 같은 구간에서 비교
 
 방식
 - 기준 시점(origin)마다 **그날까지의 수익률만으로** 30거래일 뒤 누적 로그수익률(%)의 분포를 표본으로 예측하고,
@@ -11,11 +12,19 @@
 - 예측기(forecaster)는 `f(past_returns, horizon, n_paths, rng) -> 누적 퍼센트 로그수익률 표본(n_paths,)`.
   새 모델(GJR-GARCH + FHS)도 같은 모양으로 넣어 같은 도구로 비교한다(기획서 6절 착수 순서 2·3).
 - 단순 기준선: 최근 63거래일 실현 변동성을 고정한 정규분포(평균 0). 몇 줄짜리라 도구가 제대로 도는지 확인하는 데 쓴다.
+  baseline_250은 같은 방식에 1년(250거래일). 기준선 기간 때문에 비교 결론이 바뀌지 않는지 보려고 둔다.
+- garch: GJR-GARCH + FHS(garch_fhs.py). 운영처럼 21거래일마다 최근 750개 수익률로 적합하고 기준일까지 출발점을 갱신한다.
+  적합이 정상이 아니면(수렴 실패 등) 그 시점은 예측하지 않는다(운영에서는 시뮬레이션 거절).
+- 비교(--compare)는 모든 예측기가 예측한 기준 시점만 남겨 같은 구간에서 지표를 낸다.
 
 지표 (기획서 6절)
 - 90% 구간 적중률(5–95% 분위수 안): 참고 범위 86–94%, 80% 미만이나 97% 초과면 보정이 필요한 것으로 본다
 - 하방 5% 선 위반율(실제 < 5% 분위수): 10%를 넘으면 하방 위험 과소평가로 점검
 - 50% 구간 적중률(25–75%), CRPS(분포 전체의 오차, 작을수록 좋음, 단위는 % 로그수익률)
+- 상방 5% 선 위반율(실제 > 95% 분위수). 평균 0 고정이라 상승장에서 위로 벗어나는 정도를 따로 본다
+- **경로 위험(30일 안 −10% 이하 확률):** 화면에 나가는 위험 지표(기획서 4절). 예측기가 경로(n_paths × 30)를 주면
+  경로 중 한 번이라도 누적 수익률이 −10% 이하로 내려간 비율을 확률로 보고, 실제 30일 경로가 내려갔는지와 비교한다.
+  브라이어 점수(작을수록 좋음), 평균 예측 확률 vs 실제 발생률, 기후값(전체 발생률을 늘 쓰는 예측) 대비 개선(BSS)
 - 종목당 겹치지 않는 구간이 적어(시세 3년이면 약 16개) 적중률 오차가 크다. 합격선이 아니라 참고 범위다.
 
 데이터 처리
@@ -51,20 +60,32 @@ LOWER_VIOLATION_ALERT = 10.0                # 하방 5% 선 위반율이 이보�
 DEFAULT_TICKERS = ["005930", "000660", "373220", "207940", "005380",
                    "105560", "035420", "012450", "051910", "329180"]
 
+DROP_LEVEL = math.log(0.9) * 100        # 누적 −10%에 해당하는 % 로그수익률(경로 위험 기준)
+
 Forecaster = Callable[[np.ndarray, int, int, np.random.Generator], np.ndarray]
 
 
 def baseline_forecaster(lookback: int = BASELINE_LOOKBACK) -> Forecaster:
-    """단순 기준선: 최근 lookback거래일 실현 변동성을 고정한 정규분포. 30일 누적은 N(0, σ²·h)."""
+    """단순 기준선: 최근 lookback거래일 실현 변동성을 고정한 정규분포. 하루씩 N(0, σ²)를 이어 붙인 경로(30일 누적은 N(0, σ²·h)).
+    경로를 주는 이유는 경로 위험(30일 안 −10% 이하) 비교 때문이다."""
     def forecast(past_returns: np.ndarray, horizon: int, n_paths: int, rng: np.random.Generator) -> np.ndarray:
         recent = past_returns[-lookback:]
         sigma = float(np.std(recent, ddof=1))
-        return rng.normal(0.0, sigma * math.sqrt(horizon), size=n_paths)
+        return rng.normal(0.0, sigma, size=(n_paths, horizon)).cumsum(axis=1)
     forecast.lookback = lookback  # 이상 수익률 검사에 쓰는 과거 구간 길이
     return forecast
 
 
-FORECASTERS: dict[str, Callable[[], Forecaster]] = {"baseline": baseline_forecaster}
+def _garch() -> Forecaster:
+    from agents.simulation.garch_fhs import garch_forecaster
+    return garch_forecaster(min_history=MIN_HISTORY)
+
+
+FORECASTERS: dict[str, Callable[[], Forecaster]] = {
+    "baseline": baseline_forecaster,
+    "baseline_250": lambda: baseline_forecaster(250),
+    "garch": _garch,
+}
 
 
 def log_returns_pct(closes: np.ndarray) -> np.ndarray:
@@ -90,6 +111,8 @@ class Window:
     observed: float        # 실제 30거래일 누적 % 로그수익률
     quantiles: dict        # 5·25·50·75·95 분위수
     crps: float
+    p_drop: float | None = None     # 예측: 30일 안 누적 −10% 이하로 내려갈 확률(경로를 준 예측기만)
+    dropped: bool | None = None     # 실제: 30일 경로 중 누적 −10% 이하로 내려갔는지
 
 
 def walk_forward(
@@ -106,7 +129,7 @@ def walk_forward(
     abnormal = np.abs(returns) > ABNORMAL_LOG_RETURN
     lookback = getattr(forecaster, "lookback", min_history)
     windows: list[Window] = []
-    skipped = 0
+    skipped = skipped_model = 0
     for origin in range(min_history, len(returns) - horizon + 1, step):
         # 이상 수익률이 예측 구간이나 예측기가 보는 과거 구간에 있으면 그 시점은 뺀다
         if abnormal[origin:origin + horizon].any() or abnormal[max(0, origin - lookback):origin].any():
@@ -114,10 +137,20 @@ def walk_forward(
             continue
         rng = np.random.default_rng(seed + origin)   # 같은 입력·seed면 같은 결과
         samples = forecaster(returns[:origin], horizon, n_paths, rng)
-        observed = float(returns[origin:origin + horizon].sum())
+        if samples is None:   # 모델이 그 시점에 예측하지 못함(GARCH 수렴 실패 등)
+            skipped_model += 1
+            continue
+        samples = np.asarray(samples, dtype=float)
+        p_drop = None
+        if samples.ndim == 2:   # 경로(n_paths × horizon, 누적 % 로그수익률)
+            p_drop = float((samples.min(axis=1) <= DROP_LEVEL).mean())
+            samples = samples[:, -1]
+        path = np.cumsum(returns[origin:origin + horizon])
+        observed = float(path[-1])
         quantiles = {q: float(v) for q, v in zip((5, 25, 50, 75, 95), np.percentile(samples, [5, 25, 50, 75, 95]))}
-        windows.append(Window(origin, observed, quantiles, crps_from_samples(samples, observed)))
-    return {"windows": windows, "skipped_abnormal": skipped}
+        windows.append(Window(origin, observed, quantiles, crps_from_samples(samples, observed),
+                              p_drop, bool(path.min() <= DROP_LEVEL)))
+    return {"windows": windows, "skipped_abnormal": skipped, "skipped_model": skipped_model}
 
 
 def summarize(windows: list[Window]) -> dict:
@@ -130,8 +163,28 @@ def summarize(windows: list[Window]) -> dict:
         hits = sum(1 for w in windows if w.quantiles[low] <= w.observed <= w.quantiles[high])
         result[f"coverage_{name}"] = round(100 * hits / n, 1)
     result["lower_5_violation"] = round(100 * sum(1 for w in windows if w.observed < w.quantiles[5]) / n, 1)
+    result["upper_5_violation"] = round(100 * sum(1 for w in windows if w.observed > w.quantiles[95]) / n, 1)
     result["crps"] = round(float(np.mean([w.crps for w in windows])), 3)
+    result.update(path_risk([w for w in windows if w.p_drop is not None]))
     return result
+
+
+def path_risk(windows: list[Window]) -> dict:
+    """30일 안 −10% 이하 확률의 정직성. 브라이어 점수, 평균 예측 확률, 실제 발생률, 기후값 대비 개선(BSS).
+    기후값은 같은 구간의 실제 발생률을 늘 예측했다고 보는 기준(사후에 안 값이라 이기기 어려운 쪽)."""
+    if not windows:
+        return {}
+    p = np.array([w.p_drop for w in windows])
+    o = np.array([1.0 if w.dropped else 0.0 for w in windows])
+    brier = float(np.mean((p - o) ** 2))
+    climatology = float(np.mean((o.mean() - o) ** 2))
+    return {
+        "drop_n": len(windows),
+        "drop_brier": round(brier, 4),
+        "drop_mean_p": round(100 * float(p.mean()), 1),
+        "drop_rate": round(100 * float(o.mean()), 1),
+        "drop_bss": round(1 - brier / climatology, 3) if climatology > 0 else None,
+    }
 
 
 def judge(summary: dict) -> list[str]:
@@ -155,11 +208,32 @@ def evaluate(closes_by_ticker: dict[str, np.ndarray], forecaster_name: str = "ba
     per_ticker, all_windows = {}, []
     for ticker, closes in closes_by_ticker.items():
         result = walk_forward(log_returns_pct(closes), forecaster, **options)
-        per_ticker[ticker] = {**summarize(result["windows"]), "skipped_abnormal": result["skipped_abnormal"]}
+        per_ticker[ticker] = {**summarize(result["windows"]), "skipped_abnormal": result["skipped_abnormal"],
+                              "skipped_model": result["skipped_model"]}
         all_windows += result["windows"]
     overall = summarize(all_windows)
     return {"forecaster": forecaster_name, "horizon": options.get("horizon", HORIZON),
             "step": options.get("step", STEP), "overall": overall, "notes": judge(overall), "per_ticker": per_ticker}
+
+
+def compare(closes_by_ticker: dict[str, np.ndarray], forecaster_names: list[str], **options) -> dict:
+    """여러 예측기를 같은 기준 시점(모두 예측한 시점)에서 비교한다. 종목별 구간을 합친 전체 지표."""
+    forecasters = {name: FORECASTERS[name]() for name in forecaster_names}
+    kept: dict[str, list[Window]] = {name: [] for name in forecaster_names}
+    dropped = 0
+    for ticker, closes in closes_by_ticker.items():
+        returns = log_returns_pct(closes)
+        results = {name: {w.origin_index: w for w in walk_forward(returns, f, **options)["windows"]}
+                   for name, f in forecasters.items()}
+        common = set.intersection(*(set(r) for r in results.values()))
+        dropped += sum(len(r) for r in results.values()) - len(common) * len(results)
+        for name, by_origin in results.items():
+            kept[name] += [by_origin[origin] for origin in sorted(common)]
+    summaries = {name: summarize(windows) for name, windows in kept.items()}
+    return {"horizon": options.get("horizon", HORIZON), "step": options.get("step", STEP),
+            "common_windows": summaries[forecaster_names[0]].get("n", 0),
+            "dropped_not_common": dropped,
+            "results": {name: {**summary, "notes": judge(summary)} for name, summary in summaries.items()}}
 
 
 def load_closes(tickers: list[str], end: str | None = None) -> dict[str, tuple[list[str], np.ndarray]]:
@@ -185,6 +259,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="시뮬레이션 walk-forward 평가")
     parser.add_argument("--tickers", nargs="+", default=DEFAULT_TICKERS)
     parser.add_argument("--forecaster", choices=sorted(FORECASTERS), default="baseline")
+    parser.add_argument("--compare", nargs="+", choices=sorted(FORECASTERS), help="같은 구간에서 여러 예측기 비교")
     parser.add_argument("--step", type=int, default=STEP)
     parser.add_argument("--end", help="이 날까지의 시세만 씀(YYYY-MM-DD)")
     parser.add_argument("--out", help="결과 JSON 경로")
@@ -195,8 +270,24 @@ def main(argv: list[str] | None = None) -> int:
     missing = sorted(set(args.tickers) - set(loaded))
     if missing:
         logger.warning("시세가 없는 종목: %s", ", ".join(missing))
-    result = evaluate({ticker: closes for ticker, (_, closes) in loaded.items()}, args.forecaster, step=args.step)
-    result["data_range"] = {ticker: [dates[0], dates[-1]] for ticker, (dates, _) in loaded.items()}
+    closes_by_ticker = {ticker: closes for ticker, (_, closes) in loaded.items()}
+    data_range = {ticker: [dates[0], dates[-1]] for ticker, (dates, _) in loaded.items()}
+    if args.compare:
+        result = compare(closes_by_ticker, args.compare, step=args.step)
+        result["data_range"] = data_range
+        logger.info("같은 기준 시점 %s개(한쪽만 예측한 %s개 제외)", result["common_windows"], result["dropped_not_common"])
+        for name, summary in result["results"].items():
+            logger.info("[%s] 90%% 적중 %s%% | 50%% 적중 %s%% | 하방 5%% 위반 %s%% | CRPS %s", name,
+                        summary.get("coverage_90"), summary.get("coverage_50"), summary.get("lower_5_violation"),
+                        summary.get("crps"))
+            for note in summary["notes"]:
+                logger.info("  점검: %s", note)
+        if args.out:
+            with open(args.out, "w", encoding="utf-8") as f:
+                json.dump(result, f, ensure_ascii=False, indent=2)
+        return 0
+    result = evaluate(closes_by_ticker, args.forecaster, step=args.step)
+    result["data_range"] = data_range
 
     overall = result["overall"]
     logger.info("[%s] 구간 %s개 | 90%% 적중 %s%% | 50%% 적중 %s%% | 하방 5%% 위반 %s%% | CRPS %s",

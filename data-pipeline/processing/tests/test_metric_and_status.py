@@ -71,6 +71,15 @@ def test_financial_metric_is_point_in_time(monkeypatch):
     assert connection.queries[1][1] == ("2026-09-01", "005930", True)   # 부채비율은 재무상태표가 있는 분기로
 
 
+def test_daily_metric_ids_cover_everything_but_financials():
+    # 비교 모드 기준일 격차(#127 5번): 재무 지표만 공시 접수일 기준이고 나머지는 매일 바뀐다
+    from processing.functions.get_metric import DAILY_METRIC_IDS, FINANCIAL_METRICS, METRIC_IDS
+
+    assert DAILY_METRIC_IDS | set(FINANCIAL_METRICS) == set(METRIC_IDS)
+    assert not DAILY_METRIC_IDS & set(FINANCIAL_METRICS)
+    assert {"close", "per", "foreign_net_buy_20d", "short_balance_ratio", "insider_net_shares_90d"} <= DAILY_METRIC_IDS
+
+
 def test_roe_basis_explains_ttm(monkeypatch):
     row = (2026, 2, "OFS", date(2026, 8, 14), 31.1, 12.5, 98.67, 31.39, False)
     _use(monkeypatch, FakeConnection(row))
@@ -78,8 +87,25 @@ def test_roe_basis_explains_ttm(monkeypatch):
     result = get_metric("005930", "roe_ttm", "2026-09-01")
 
     assert result["value"] == 31.39
-    assert result["basis"].startswith("2026Q2 별도")
-    assert "최근 4개 분기" in result["basis"]
+    # 지배주주 값이 없으면(별도 등) 전체 순이익 기준이라고 적는다
+    assert result["basis"] == "2026Q2 별도, 전체 순이익 기준: 최근 4개 분기 순이익 합 / 평균 자본"
+
+
+def test_roe_uses_owners_basis_when_available(monkeypatch):
+    row = (2026, 3, "CFS", date(2026, 11, 14), 31.1, 12.5, 98.67, 9.12, False, True)
+    _use(monkeypatch, FakeConnection(row))
+
+    result = get_metric("005930", "roe_ttm", "2026-11-20")
+
+    assert result["value"] == 9.12
+    assert result["basis"] == "2026Q3 연결, 지배주주 기준: 최근 4개 분기 지배주주 순이익 합 / 평균 지배주주 자본"
+
+
+def test_roe_query_prefers_owners():
+    from processing.functions.get_metric import FINANCIAL_QUERY
+
+    assert "coalesce(roe_owners, roe_total) as roe_ttm" in FINANCIAL_QUERY
+    assert "net_income_owners" in FINANCIAL_QUERY and "total_equity_owners" in FINANCIAL_QUERY
 
 
 def test_flow_metric_sums_recent_trading_days(monkeypatch):

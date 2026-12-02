@@ -86,3 +86,5 @@ get_metric("000660", "foreign_net_buy_20d", "2026-11-10")
 | 재무 (4) | `debt_ratio`, `operating_margin`, `revenue_growth_yoy`, `roe_ttm` |
 | 수급 (5) | `foreign_net_buy_20d`, `inst_net_buy_20d`, `individual_net_buy_20d`, `short_volume_ratio_20d`, `short_balance_ratio` |
 | 지분공시 (3) | `insider_net_shares_90d`, `insider_sell_reports_90d`, `major_holder_ratio_change_90d` |
+
+- `DAILY_METRIC_IDS`(`processing.functions.get_metric`): 기준일(`as_of`)이 매일 바뀌는 지표 묶음. 재무 4개를 뺀 나머지 전부(시세·밸류에이션, 수급·공매도, 지분공시). 비교 모드에서 종목별 근거 기준일을 셀 때 이 지표를 뺀다(#127). 재무 지표만 공시 접수일이 기준일

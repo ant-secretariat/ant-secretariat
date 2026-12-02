@@ -1,5 +1,6 @@
 import json
 import logging
+import re
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, timedelta
 from pathlib import Path
@@ -62,8 +63,9 @@ MACRO_LOOKBACK_DAYS = 430    # 13개월을 덮도록 넉넉히 읽고 지표마�
 
 # 트렌드 리포트 문서 후보 수(종류마다). 받는 쪽이 문서당 2조각·리포트 5·뉴스 4개로 줄이므로 넉넉히 준다(#69 리뷰)
 TREND_REPORT_TOP_K = 15
-# 묶음 안 조회를 동시에 몇 개까지 돌릴지(#71 R12, 트렌드 리포트 10초 목표). 조회마다 DB 연결을 따로 열므로,
-# 토론이 아젠다 묶음을 병렬로 부를 때 연결 수가 아젠다 수 × 이 값까지 늘 수 있다
+# 스레드 풀 하나가 동시에 돌리는 조회 수(#71 R12, 트렌드 리포트 10초 목표). 묶음 안에는 풀이 여러 개라(지표·문서·상태,
+# 블록, 민감도·계산 근거, 문서 종류별 검색) 묶음 하나의 동시 조회는 이보다 많을 수 있다(#123 리뷰).
+# 프로세스 전체의 DB 연결 수는 crawling.db.postgres의 상한(DB_MAX_CONNECTIONS)이 막는다
 MAX_PARALLEL = 6
 
 
@@ -388,6 +390,14 @@ def _derived_block(ticker: str, name: str, intent: str, snapshot: dict) -> dict:
         if key in skip:
             skip.update(companions)
     content = {key: value for key, value in group.items() if key not in skip}
+    # 설명(basis)에서도 블록에서 뺀 값을 다루는 문장은 뺀다(#133 리뷰). 읽는 쪽이 없는 값의 설명을 보지 않게.
+    # 칸 이름은 정확히 맞는 것만 찾는다(per를 빼도 per_percentile_3y 문장은 남게, #144 리뷰).
+    # 문장마다 칸 하나만 설명하는 규칙은 get_derived_snapshot 쪽에 있다
+    removed = {key for key in group if key in skip and key not in ("as_of", "reason")}
+    if removed and isinstance(content.get("basis"), str):
+        names = re.compile(r"(?<![A-Za-z0-9_])(" + "|".join(map(re.escape, sorted(removed))) + r")(?![A-Za-z0-9_])")
+        sentences = [s for s in content["basis"].split(". ") if not names.search(s)]
+        content["basis"] = ". ".join(sentences)
     # fundamental_trend는 as_of 대신 공시 접수일(disclosed_at)이 그 묶음의 기준일이다
     block_as_of = (group.get("as_of") or group.get("disclosed_at")) if group.get("reason") is None else None
     return _block(ticker, name, source, block_as_of, content)

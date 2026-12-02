@@ -9,7 +9,8 @@ import pandas as pd
 
 # pykrx는 KRX_ID/KRX_PW를 환경변수에서 읽으므로 .env를 먼저 불러온다
 from crawling.config.settings import SETTINGS  # noqa: F401
-from pykrx import stock
+# pykrx는 import할 때 로그인하므로, 실제로 수집할 때 불러온다(이 모듈을 import만 해서는 로그인하지 않음)
+from crawling.collectors.lazy_pykrx import stock
 
 logger = logging.getLogger(__name__)
 
@@ -30,10 +31,11 @@ RATIO_DIGITS = 4
 
 # 공매도 조회는 1년이 넘는 기간을 한 번에 요청하면 실패하거나 빈 결과가 나와 나눠 받는다
 SHORT_WINDOW_DAYS = 180
+# 함수 이름으로 둔다(모듈을 불러올 때 pykrx를 불러오지 않게). 쓸 때 getattr(stock, 이름)
 SHORT_FETCHERS = {
-    "short_status": stock.get_shorting_status_by_date,
-    "short_volume": stock.get_shorting_volume_by_date,
-    "short_balance": stock.get_shorting_balance_by_date,
+    "short_status": "get_shorting_status_by_date",
+    "short_volume": "get_shorting_volume_by_date",
+    "short_balance": "get_shorting_balance_by_date",
 }
 
 
@@ -53,7 +55,7 @@ def fetch_investor_flow(ticker: str, start: date, end: date) -> list[dict]:
         if frames[kind] is None or frames[kind].empty:
             raise RuntimeError(f"{ticker} 투자자별 거래{'대금' if kind == 'value' else '량'} 응답이 비었습니다 ({start}~{end})")
     for kind, fetcher in SHORT_FETCHERS.items():
-        frames[kind] = _fetch_in_windows(fetcher, ticker, start, end)
+        frames[kind] = _fetch_in_windows(getattr(stock, fetcher), ticker, start, end)
     return flow_rows(ticker, frames)
 
 

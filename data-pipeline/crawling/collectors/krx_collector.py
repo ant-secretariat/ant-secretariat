@@ -7,7 +7,8 @@ import pandas as pd
 
 # pykrx는 KRX_ID/KRX_PW를 환경변수에서 읽으므로 .env를 먼저 불러온다
 from crawling.config.settings import SETTINGS  # noqa: F401
-from pykrx import stock
+# pykrx는 import할 때 로그인하므로, 실제로 수집할 때 불러온다(이 모듈을 import만 해서는 로그인하지 않음)
+from crawling.collectors.lazy_pykrx import stock
 
 logger = logging.getLogger(__name__)
 

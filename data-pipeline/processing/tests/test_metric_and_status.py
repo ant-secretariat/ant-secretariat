@@ -71,6 +71,15 @@ def test_financial_metric_is_point_in_time(monkeypatch):
     assert connection.queries[1][1] == ("2026-09-01", "005930", True)   # 부채비율은 재무상태표가 있는 분기로
 
 
+def test_daily_metric_ids_cover_everything_but_financials():
+    # 비교 모드 기준일 격차(#127 5번): 재무 지표만 공시 접수일 기준이고 나머지는 매일 바뀐다
+    from processing.functions.get_metric import DAILY_METRIC_IDS, FINANCIAL_METRICS, METRIC_IDS
+
+    assert DAILY_METRIC_IDS | set(FINANCIAL_METRICS) == set(METRIC_IDS)
+    assert not DAILY_METRIC_IDS & set(FINANCIAL_METRICS)
+    assert {"close", "per", "foreign_net_buy_20d", "short_balance_ratio", "insider_net_shares_90d"} <= DAILY_METRIC_IDS
+
+
 def test_roe_basis_explains_ttm(monkeypatch):
     row = (2026, 2, "OFS", date(2026, 8, 14), 31.1, 12.5, 98.67, 31.39, False)
     _use(monkeypatch, FakeConnection(row))
@@ -78,8 +87,25 @@ def test_roe_basis_explains_ttm(monkeypatch):
     result = get_metric("005930", "roe_ttm", "2026-09-01")
 
     assert result["value"] == 31.39
-    assert result["basis"].startswith("2026Q2 별도")
-    assert "최근 4개 분기" in result["basis"]
+    # 지배주주 값이 없으면(별도 등) 전체 순이익 기준이라고 적는다
+    assert result["basis"] == "2026Q2 별도, 전체 순이익 기준: 최근 4개 분기 순이익 합 / 평균 자본"
+
+
+def test_roe_uses_owners_basis_when_available(monkeypatch):
+    row = (2026, 3, "CFS", date(2026, 11, 14), 31.1, 12.5, 98.67, 9.12, False, True)
+    _use(monkeypatch, FakeConnection(row))
+
+    result = get_metric("005930", "roe_ttm", "2026-11-20")
+
+    assert result["value"] == 9.12
+    assert result["basis"] == "2026Q3 연결, 지배주주 기준: 최근 4개 분기 지배주주 순이익 합 / 평균 지배주주 자본"
+
+
+def test_roe_query_prefers_owners():
+    from processing.functions.get_metric import FINANCIAL_QUERY
+
+    assert "coalesce(roe_owners, roe_total) as roe_ttm" in FINANCIAL_QUERY
+    assert "net_income_owners" in FINANCIAL_QUERY and "total_equity_owners" in FINANCIAL_QUERY
 
 
 def test_flow_metric_sums_recent_trading_days(monkeypatch):
@@ -446,7 +472,8 @@ def test_empty_per_with_annual_loss_is_loss_making(monkeypatch, metric_id):
     # KRX는 직전 사업연도가 적자면 PER·EPS를 비운다. 그 이유를 재무로 확인해 알려 준다
     from decimal import Decimal
 
-    connection = _use(monkeypatch, FakeConnection((None, date(2026, 11, 23)), (2025, "CFS", Decimal("-977062000000"))))
+    connection = _use(monkeypatch, FakeConnection((None, date(2026, 11, 23)),
+                                                  (2025, "CFS", Decimal("-977062000000"), False)))
 
     result = get_metric("051910", metric_id, "2026-11-24")
 
@@ -456,8 +483,24 @@ def test_empty_per_with_annual_loss_is_loss_making(monkeypatch, metric_id):
     assert "financials_as_of" in str(connection.queries[1][0])   # 그날까지 접수된 재무만
 
 
+def test_owner_loss_explains_empty_per_even_if_total_is_profit(monkeypatch):
+    # LG에너지솔루션 2025: 당기순이익 +808억 원인데 지배주주 순이익 −1.07조 원 → KRX PER이 빈 이유가 적자(#41·#113 후속)
+    _use(monkeypatch, FakeConnection((None, date(2026, 11, 23)), (2025, "CFS", -1072810000000, True)))
+
+    result = get_metric("373220", "per", "2026-11-24")
+
+    assert (result["value"], result["reason"]) == (None, "loss_making")
+    assert result["basis"].startswith("직전 사업연도(2025) 지배주주 순이익 -1.07조 원")
+
+
+def test_annual_query_prefers_owners_net_income():
+    from processing.functions.get_metric import ANNUAL_NET_INCOME_QUERY
+
+    assert "net_income_owners" in ANNUAL_NET_INCOME_QUERY and "coalesce(owners_sum, net_sum)" in ANNUAL_NET_INCOME_QUERY
+
+
 @pytest.mark.parametrize("annual", [
-    (2025, "CFS", 80803000000),   # 당기순이익은 흑자(지배주주 몫만 적자일 수 있음)
+    (2025, "CFS", 80803000000, False),   # 지배주주 순이익이 없고 당기순이익은 흑자
     None,                          # 신규 상장이라 직전 사업연도가 없음
 ])
 def test_empty_per_without_confirmed_loss_stays_no_value(monkeypatch, annual):

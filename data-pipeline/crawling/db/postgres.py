@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import os
+import threading
 from collections.abc import Iterable, Sequence
 from typing import Any
 
@@ -8,13 +10,44 @@ from psycopg import sql
 
 from crawling.config.settings import SETTINGS, Settings
 
+# 프로세스 전체에서 동시에 열어 둘 DB 연결 수 상한(#123 리뷰). 묶음 안 조회를 스레드로 동시에 돌리고(get_agent_context),
+# 워커가 토론 job 여러 개를 함께 돌리면 연결이 곱으로 늘어서, Supabase 연결 한도에 닿지 않게 여기 한 곳에서 막는다.
+# 환경변수 DB_MAX_CONNECTIONS로 바꾼다. 다 차면 DB_CONNECT_WAIT_SECONDS 동안 기다리고, 넘으면 RuntimeError
+# (부르는 쪽은 조회 실패로 처리한다. 무한히 기다리지 않는다)
+# 기본 20: 토론 job 하나(아젠다 3개 묶음 동시)가 순간 약 16개를 열어서, job 하나는 기다리지 않게 둔다(11/30 실측)
+MAX_CONNECTIONS = int(os.getenv("DB_MAX_CONNECTIONS", "20"))
+CONNECT_WAIT_SECONDS = float(os.getenv("DB_CONNECT_WAIT_SECONDS", "30"))
+_slots = threading.BoundedSemaphore(MAX_CONNECTIONS)
+
+
+class _LimitedConnection(psycopg.Connection):
+    """닫힐 때 연결 자리를 한 번만 돌려준다. with connect() as c: 가 끝나면 close()가 불린다."""
+
+    _slot_held = False
+
+    def close(self) -> None:
+        try:
+            super().close()
+        finally:
+            if self._slot_held:
+                self._slot_held = False
+                _slots.release()
+
 
 def connect(settings: Settings | None = None) -> psycopg.Connection:
     settings = settings or SETTINGS
     if not settings.supabase_db_url:
         raise RuntimeError("SUPABASE_DB_URL이 설정되지 않았습니다 (data-pipeline/.env 확인)")
-    # autocommit: upsert마다 자체 트랜잭션을 열어 임시 테이블이 커밋과 함께 사라지게 한다
-    return psycopg.connect(settings.supabase_db_url, autocommit=True)
+    if not _slots.acquire(timeout=CONNECT_WAIT_SECONDS):
+        raise RuntimeError(f"DB 연결 상한({MAX_CONNECTIONS}개)에서 {CONNECT_WAIT_SECONDS:.0f}초를 기다렸지만 자리가 나지 않았습니다")
+    try:
+        # autocommit: upsert마다 자체 트랜잭션을 열어 임시 테이블이 커밋과 함께 사라지게 한다
+        connection = _LimitedConnection.connect(settings.supabase_db_url, autocommit=True)
+    except BaseException:
+        _slots.release()
+        raise
+    connection._slot_held = True
+    return connection
 
 
 def dedupe(rows: Iterable[dict[str, Any]], key_columns: Sequence[str]) -> list[dict[str, Any]]:

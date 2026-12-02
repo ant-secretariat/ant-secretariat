@@ -182,6 +182,8 @@ python main.py --run-once --source naver --include-price-data --include-macro-da
 ECOS 수집에는 `ECOS_API_KEY`가 필요합니다. 네트워크가 없는 테스트 환경에서는 `.env`에서 `PRICE_DATA_PROVIDER=mock`,
 `MACRO_DATA_PROVIDER=mock`으로 바꿀 수 있습니다. 추후 한국투자 Open API 같은 provider로 교체할 수 있도록 `collectors/`에 provider 경계를 두었습니다.
 
+DB 연결은 `crawling.db.postgres.connect()` 하나로 열고, 프로세스 전체 동시 연결 수에 상한이 있습니다(`DB_MAX_CONNECTIONS`, 기본 20. 다 차면 `DB_CONNECT_WAIT_SECONDS`(기본 30초)까지 기다린 뒤 `RuntimeError`). 토론 job 하나(아젠다 묶음 3개 동시)가 순간 약 16개를 엽니다. 연결은 꼭 `with connect() as c:`로 열어야 자리가 돌아옵니다.
+
 Supabase `macro_data` 테이블 적재(`SUPABASE_DB_URL`, `ECOS_API_KEY` 필요):
 
 ```bash
@@ -201,7 +203,9 @@ python -m crawling.financials_loader --recent     # 작년·올해 다시 받기
 - 4분기 재무상태표는 사업보고서 접수일, 4분기 단독 손익은 사업보고서와 3분기 보고서 중 더 늦은 접수일이라 둘이 갈라질 수 있다(그 사이 날짜로 조회하면 4분기에 재무상태표만 있고 손익은 빔). 쓰는 쪽은 "분기 행이 있으면 손익도 있다"고 보지 않는다(`get_metric`·`get_derived_snapshot`은 필요한 값이 있는 가장 최근 분기를 고름). 2026-11-26 마이그레이션으로 정정 뒤 적재해 미래 값이 섞였던 KB금융 2023년 4분기 6행을 바로잡음(이전 행은 단독값만 비우고 누적·연간값은 둠)
 - 4분기 손익은 사업보고서와 3분기 보고서 중 더 늦게 접수된 쪽의 접수번호를 쓴다(3분기가 나중에 정정되면 4분기도 새 버전으로 쌓임)
 - DART는 최신 버전만 주므로, 원래 값을 남기려면 공시 시즌에 정정이 나오기 전에 받아 두어야 한다
-- 지표는 연결재무제표 우선, 없으면 별도. ROE는 지배주주 귀속분이 아닌 전체 당기순이익 기준
+- 지표는 연결재무제표 우선, 없으면 별도. `get_metric`의 ROE는 지배주주 기준(지배주주 순이익 ÷ 지배주주 자본 평균)이고, 지배주주 값이 없으면(별도만 내는 회사 등) 전체 당기순이익 기준. 어느 기준인지 `basis`에 적음. 뷰 `financial_metrics`의 ROE는 그대로 전체 당기순이익 기준
+- **지배주주 순이익**(`account = 'net_income_owners'`, 연결만): 주요계정 API(`fnlttMultiAcnt`)에 없어 단일회사 전체 재무제표 API(`fnlttSinglAcntAll`, `fs_div=CFS`)에서 계정 ID `ifrs-full_ProfitLossAttributableToOwnersOfParent`로 받는다(계정명은 회사마다 다름). 손익계산서에 없으면 포괄손익계산서(금융지주 등). 4분기 단독값·접수번호 규칙은 위와 같다. 회사마다 보고서별로 1번씩 불러서(연도당 T1/T2 × 4번, 요청 간격 1.5초면 약 10분) T1/T2만 받고, `--all`이면 받지 않음(`--skip-owners`로 끌 수 있음). 기간 날짜 칸이 없어 12월 결산 분기 말일로 채운다(T1은 모두 12월 결산). `get_metric`의 적자 사유(`loss_making`)가 이 값을 먼저 씀(KRX PER·EPS와 같은 기준)
+- **지배주주 자본**(`account = 'total_equity_owners'`, 연결만): 같은 응답의 재무상태표에서 계정 ID `ifrs-full_EquityAttributableToOwnersOfParent`로 꺼냄(호출이 늘지 않음). 지배주주 기준 ROE의 분모
 - 은행·보험·증권은 DART 주요계정에 매출액이 없어 매출 관련 지표가 비고, 부채비율은 업종 특성상 1,000%를 넘는다
 
 WICS 섹터 분류(`companies.sector_l1` 대분류, `sector_l2` 중분류) 갱신. 분류는 자주 바뀌지 않아 주 1회면 충분합니다:
@@ -324,7 +328,8 @@ python -m crawling.opinions_loader --recent     # T1/T2, 최근 14일 다시 받
 
 - `opinion`은 증권사 원래 표기, `opinion_norm`은 buy/hold/sell로 통일한 값. NotRated 등은 null
 - `target_price`는 발표 당시 기준. 분할을 환산한 값은 뷰 `broker_opinions_adjusted`의 `target_price_adjusted`
-- 분할 판별(`stock_split_events`): 주식수 1.5배 이상 또는 0.5배 이하이면서 시가총액 변화가 0.8~1.25배. 무상증자처럼 권리락일과 신주 상장일이 다른 경우는 잡히지 않을 수 있음
+- 분할 판별(`stock_split_events`): 주식수 1.5배 이상 또는 0.5배 이하이면서 시가총액 변화가 0.8~1.25배
+- **알려진 한계: 무상증자**(#41). 권리락일(주가 하락)과 신주 상장일(주식 수 변화)이 달라 위 조건에 잡히지 않는다(예: 현대글로비스 086280 2024-08, 1:1). 그 이전 목표가가 환산되지 않아 컨센서스 상승여력이 부풀려진다. 저장된 목표가(2025-10-27부터) 이후 T1 무상증자는 없어 지금은 영향 없음. T1 종목에 무상증자 공시가 나오면 DART "무상증자결정" 공시(배정 비율·권리락일)로 사건을 만들어 처리한다
 
 시뮬레이션 파라미터(`sim_params`, GJR-GARCH + FHS)와 민감도(`sensitivities`) 적합. 시세·지수·매크로 적재 후 실행:
 
@@ -382,7 +387,6 @@ python -m crawling.ontology_inputs sector-grades --out grades.csv
 python -m crawling.ontology_inputs macro-direction --out macro_direction.csv
 python -m crawling.ontology_inputs impacts --out impacts.csv
 python -m crawling.ontology_inputs kind --out kind_t1.csv            # KRX KIND 상장법인목록을 내려받음 (--kind-file로 대신 가능)
-python -m crawling.ontology_inputs issue-evidence --seed ../ontology/seed/ontology_seed.json --out evidence.csv
 ```
 
 | 명령 | 내용 | 채우는 시드 칸 |
@@ -392,7 +396,6 @@ python -m crawling.ontology_inputs issue-evidence --seed ../ontology/seed/ontolo
 | `macro-direction` | 지표 변화와 시장 수익률의 상관 부호(기준금리는 변경일 전후 사건 분석) | MACRO `direction` |
 | `impacts` | 기준금리 변경일 전후 국고채·환율 변화 방향, 월별 지표 간 1달 시차 상관 | IMPACTS `direction` |
 | `kind` | KIND 업종·주요제품으로 T1 세부 업종 후보(`SUB_INDUSTRY_RULES`)와 지주사 후보 | COMPANY `sub_industry`·`is_holding` |
-| `issue-evidence` | 시드 ISSUE마다 수혜·타격 종목 문서에서 이슈 이름으로 검색한 근거 후보 | ISSUE `evidence_chunk_ids` |
 | `monthly` | 매달 자동 계산 묶음: `<out-dir>/<기준일>/`에 `sensitivities_ticker`(종목 행, 95% 구간 포함)·`sensitivities_l1`·`sensitivities_l2`·`sector_grades`·`macro_direction`·`impacts` CSV | 위 칸 전부 (KIND·이슈 근거 제외) |
 
 - 일별은 최근 3년(민감도 적합과 같음), 시장은 코스피 일별 수익률입니다.

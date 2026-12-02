@@ -80,7 +80,10 @@ DERIVED_SNAPSHOT = {
                           "disclosed_at": "2026-11-14", "as_of": None, "basis": "…", "reason": None},
     "flow": {"foreign_net_buy_5d": 10, "foreign_net_buy_20d": 50, "inst_net_buy_20d": 5,
              "foreign_net_buy_20d_pct_mcap": 0.01, "short_volume_ratio_20d": 3.0, "short_balance_ratio": 0.5,
-             "short_balance_as_of": "2026-11-05", "as_of": "2026-11-07", "basis": "…", "reason": None},
+             "short_balance_as_of": "2026-11-05", "as_of": "2026-11-07",
+             "basis": ("순매수 금액(원)은 최근 5·20거래일 합계, pct_mcap은 20일 합계 ÷ 최근 시가총액(%). "
+                       "공매도 비중(short_volume_ratio_20d)은 20거래일 평균, 잔고 비중(short_balance_ratio)은 공개 지연 반영"),
+             "reason": None},
 }
 
 
@@ -590,6 +593,8 @@ def test_derived_blocks_by_agenda_drop_values_already_in_metrics(recorded):
     assert block["foreign_net_buy_5d"] == 10 and block["foreign_net_buy_20d_pct_mcap"] == 0.01
     assert not {"foreign_net_buy_20d", "inst_net_buy_20d", "short_volume_ratio_20d", "short_balance_ratio",
                 "short_balance_as_of"} & set(block)
+    # 설명에서도 뺀 값(공매도)의 문장은 없고, 남은 값(순매수·pct_mcap)의 문장은 남는다(#133 리뷰)
+    assert "short_volume_ratio_20d" not in block["basis"] and "pct_mcap" in block["basis"]
     assert "price_trend" in risk and "valuation" not in risk
     # fundamental_trend 블록 기준일은 공시 접수일, operating_margin은 growth metrics에 있어 뺀다
     growth = get_agent_context("005930", "debate", intent="growth", as_of="2026-11-10")["fundamental_trend"]
@@ -646,6 +651,29 @@ def test_tier_counts_query_filters_by_published_at():
 
     assert TIER_AS_OF_QUERY.count("published_at <= %(as_of)s") == 3
     assert "trade_date <= %(as_of)s::date" in TIER_AS_OF_QUERY and "rcept_dt <= %(as_of)s::date" in TIER_AS_OF_QUERY
+
+
+def test_derived_basis_keeps_sentences_of_remaining_fields():
+    # growth 아젠다는 operating_margin을 빼도 증감률·공시 접수일 설명은 남아야 한다(#144 리뷰)
+    from processing.functions.get_agent_context import _derived_block
+    from processing.functions.get_derived_snapshot import fundamental_trend
+    from datetime import date
+
+    group = fundamental_trend([{"fiscal_year": 2026, "quarter": 3, "fs_div": "CFS", "rcept_dt": date(2026, 11, 14),
+                                "revenue": 100, "operating_income": 20, "net_income": 10}])
+    block = _derived_block("005930", "fundamental_trend", "growth", {"fundamental_trend": group})
+    assert "operating_margin" not in block and "operating_margin" not in block["basis"]
+    assert "전년 동기(yoy)" in block["basis"] and "공시 접수일 기준" in block["basis"]
+
+
+def test_derived_basis_matches_exact_field_names_only():
+    # per를 빼도 per_percentile_3y를 설명하는 문장은 지우지 않는다(부분 문자열로 찾지 않음, #144 리뷰)
+    from processing.functions.get_agent_context import _derived_block
+
+    group = {"per": 12.0, "per_percentile_3y": 40.0, "as_of": "2026-11-07", "reason": None,
+             "basis": "per는 그날 값. per_percentile_3y는 과거 3년 중 위치(%)"}
+    block = _derived_block("005930", "valuation", "valuation", {"valuation": group})
+    assert block["basis"] == "per_percentile_3y는 과거 3년 중 위치(%)"
 
 
 # ---- 시뮬레이션 묶음: 지수 3년과 파라미터 기준일 (#84, 데이터 에이전트 기획서 4절) ----

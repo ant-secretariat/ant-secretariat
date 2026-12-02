@@ -50,7 +50,7 @@ get_metric("000660", "foreign_net_buy_20d", "2026-11-10")
 | `metric_unavailable` | DB 조회 실패(일시적) | 다시 시도하거나 숫자 없이 서술 |
 | `no_data` | 그날까지 이 종목의 데이터가 없음(적재 범위 밖 포함) | 숫자 없이 서술하거나 그 주장 제외 |
 | `no_value` | 데이터 행은 있지만 이 지표 값이 비어 있음(예: 금융업이라 매출 없음, 신규 상장이라 직전 사업연도가 없음) | 숫자 없이 서술 |
-| `loss_making` | PER·EPS: 직전 사업연도 당기순이익이 적자라 KRX가 값을 비워 둠. `basis`에 "직전 사업연도(2025) 당기순이익 −9,770억 원(연결) 적자" | "적자라 PER로 평가할 수 없음"을 사실로 서술 |
+| `loss_making` | PER·EPS: 직전 사업연도 순이익이 적자라 KRX가 값을 비워 둠. 지배주주 순이익(`net_income_owners`)이 있으면 그것으로, 없으면 당기순이익으로 판정. `basis`에 "직전 사업연도(2025) 지배주주 순이익 −1.07조 원(연결) 적자" | "적자라 PER로 평가할 수 없음"을 사실로 서술 |
 | `not_applicable_financials` | 금융업이라 의미 없는 지표(부채비율) | 그 지표 대신 다른 지표 사용 |
 | `partial_window` | 계산 창(예: 최근 20거래일) 중 값이 빈 날이 있어 일부 날짜만으로는 계산하지 않음(적재 공백·거래정지) | 숫자 없이 서술 |
 | `capital_impaired` | 자본잠식(자본 0 이하)이라 부채비율이 의미 없음. `get_financials`도 같은 경우 `debt_ratio`를 null로 두고 `debt_ratio_note`에 같은 사유를 담음 | 숫자 없이 "자본잠식"으로 서술 |
@@ -86,3 +86,5 @@ get_metric("000660", "foreign_net_buy_20d", "2026-11-10")
 | 재무 (4) | `debt_ratio`, `operating_margin`, `revenue_growth_yoy`, `roe_ttm` |
 | 수급 (5) | `foreign_net_buy_20d`, `inst_net_buy_20d`, `individual_net_buy_20d`, `short_volume_ratio_20d`, `short_balance_ratio` |
 | 지분공시 (3) | `insider_net_shares_90d`, `insider_sell_reports_90d`, `major_holder_ratio_change_90d` |
+
+- `DAILY_METRIC_IDS`(`processing.functions.get_metric`): 기준일(`as_of`)이 매일 바뀌는 지표 묶음. 재무 4개를 뺀 나머지 전부(시세·밸류에이션, 수급·공매도, 지분공시). 비교 모드에서 종목별 근거 기준일을 셀 때 이 지표를 뺀다(#127). 재무 지표만 공시 접수일이 기준일

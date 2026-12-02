@@ -12,6 +12,10 @@
 단위: 퍼센트 값은 이름 끝이 _pct다(return_1m_pct, revenue_yoy_pct 등, #31 리뷰). 변동성(volatility_*)은 소수(0.25 = 25%),
 position_52w는 0~1. operating_margin·dividend_yield·short_volume_ratio_20d·short_balance_ratio는 get_metric 지표 ID와
 같은 이름이라 그대로 두고 단위(%)는 basis에 적는다.
+
+basis 작성 규칙: 칸 이름을 적는 문장은 그 칸 하나만 설명한다(문장은 ". "로 나눔). 토론 묶음의 계산 근거 블록은
+metrics와 겹치는 칸을 빼면서 그 칸 이름이 들어간 문장도 지우므로(get_agent_context._derived_block), 한 문장에
+여러 칸을 섞으면 남은 칸의 설명까지 지워진다(#144 리뷰).
 """
 
 from __future__ import annotations
@@ -198,7 +202,8 @@ def fundamental_trend(quarters: list[dict]) -> dict:
     result["operating_margin"] = (
         round(100 * operating_income / revenue, 2) if revenue and operating_income is not None else None
     )
-    result["basis"] = "분기 3개월 값, 연결 우선(없으면 별도). 증감률(%)은 전년 동기(yoy)·직전 분기(qoq) 대비, 영업이익률(operating_margin)도 %, 공시 접수일 기준"
+    result["basis"] = ("분기 3개월 값, 연결 우선(없으면 별도). 증감률(%)은 전년 동기(yoy)·직전 분기(qoq) 대비, 공시 접수일 기준. "
+                       "영업이익률(operating_margin)은 %")
     result["reason"] = None
     return result
 
@@ -230,7 +235,8 @@ def flow(rows: list[dict]) -> dict:
     result.update({
         "as_of": rows[0]["trade_date"].isoformat(),
         "basis": ("순매수 금액(원)은 최근 5·20거래일 합계, pct_mcap은 20일 합계 ÷ 최근 시가총액(%). "
-                  f"공매도 비중(short_volume_ratio_20d)은 20거래일 평균, 잔고 비중(short_balance_ratio)은 공개 지연 {SHORT_BALANCE_LAG_DAYS}거래일 반영, 둘 다 %"),
+                  "공매도 비중(short_volume_ratio_20d)은 20거래일 평균(%). "
+                  f"잔고 비중(short_balance_ratio)은 공개 지연 {SHORT_BALANCE_LAG_DAYS}거래일 반영(%)"),
         "reason": None,
     })
     return result

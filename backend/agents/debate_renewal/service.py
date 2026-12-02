@@ -12,6 +12,7 @@
   1회 수정 때는 다시 만든 노드의 이벤트가 한 번 더 온다(같은 claim_id면 카드 교체). 최종 내용은 결과가 기준이다.
 - 아젠다 하나가 실패하면 TaskGroup이 나머지 호출을 취소하고 토론 전체가 실패한다(MVP, #76 리뷰).
 - 검증: L1 → 근거 부족 루프(gap_fill 추가 검색) → 문제 노드만 1회 재생성 → 그래도 실패한 Claim은 빼고 partial.
+  보완 검색이 실패하면 그 검색만 건너뛰고 1회 수정으로 넘어간다(job 실패 아님, #153 리뷰). 첫 근거 조회 실패는 job 실패.
 - `fetch_evidence`는 데이터 묶음(get_agent_context 결과)이나 문서 results[] 목록을 돌려준다. 묶음의 지표·블록은
   근거 행이 되고, 값이 있는 지표는 [지표 자리표시자]로 넘겨 출력의 `{{metric_id}}`를 display로 바꾼다(structured.py).
   지표·블록 조회 실패는 로그로 남기고 그 근거 없이 진행한다(문서 검색 실패와 같은 원칙).
@@ -156,8 +157,10 @@ async def run_debate(
     # 4. 근거 부족 루프: 근거 없는 Claim의 문장으로 추가 검색해 근거 목록에 gap_fill로 더한다
     claim_at = {c.claim_id: (a, c.text) for a in agendas for out in _namespace(a, *raw[a]) for c in out.claims}
     gaps = [claim_at[cid] for cid in report.ungrounded_claim_ids() if cid in claim_at]
-    found = await _all([fetch_evidence(company, a, text, data_as_of) for a, text in gaps])  # 보완 검색도 같은 기준일
+    found = await _gap_fetch_all(fetch_evidence, company, gaps, data_as_of, trace_id)  # 보완 검색도 같은 기준일
     for (a, _), rows in zip(gaps, found):
+        if rows is None:  # 이 보완 검색은 실패: 보완 없이 1회 수정으로 넘어간다
+            continue
         docs = [r for r in from_bundle(rows).rows if r.get("document_type") != "structured"]  # 지표·블록은 이미 있음
         ev_by[a] += [e for e in pool.add(docs[:GAP_TOP_K], source="gap_fill") if e not in ev_by[a]]
 
@@ -214,6 +217,23 @@ def _namespace(agenda: AgendaId, bull: BullOutput, bear: BearOutput) -> tuple[Bu
     return (bull.model_copy(update={"claims": _rename_claims(agenda, bull.claims)}),
             bear.model_copy(update={"claims": _rename_claims(agenda, bear.claims),
                                     "bull_claim_ref": _rename(agenda, bear.bull_claim_ref)}))
+
+
+async def _gap_fetch_all(fetch_evidence: EvidenceFetcher, company: CompanyMeta, gaps: list, data_as_of: Optional[str],
+                         trace_id: str) -> list:
+    """근거 부족 루프의 보완 검색. 실패한 검색은 None으로 두고 job을 실패시키지 않는다(#153 리뷰).
+
+    보완 검색은 이미 만든 결과를 고치려는 덧붙임이라, 실패해도 1회 수정·주장 빼기로 끝까지 간다.
+    첫 근거 조회(_all)는 그대로 실패를 올린다(근거 없이 토론하지 않음).
+    """
+    async def one(agenda: AgendaId, text: str):
+        try:
+            return await fetch_evidence(company, agenda, text, data_as_of)
+        except Exception as exc:  # 데이터 함수·도구 오류 종류와 상관없이
+            logger.warning("debate gap fill failed trace_id=%s agenda=%s error=%s", trace_id, agenda.value,
+                           type(exc).__name__)
+            return None
+    return list(await asyncio.gather(*(one(a, text) for a, text in gaps)))
 
 
 async def _all(coros: list) -> list:

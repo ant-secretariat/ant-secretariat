@@ -96,7 +96,9 @@ async def run_case(case: dict, ctx: CaseContext, snapshot_tag: str, *, llm_clien
     outputs = [
         {"question_id": case["id"], "system": "debate", "text": render_debate(query, run.result),
          "tokens": _tokens(run.usage), "latency_s": round(debate_s, 2), "model": run.result.meta.model,
-         "prompt_version": PROMPT_VERSION, "l1_ok": run.l1.ok, "l1_codes": sorted({i.code for i in run.l1.issues})},
+         "prompt_version": PROMPT_VERSION, "l1_ok": run.l1.ok, "l1_codes": sorted({i.code for i in run.l1.issues}),
+         # 최종 L1만으로는 수정 없이 통과했는지 알 수 없어서 1회 수정 여부와 뺀 Claim도 남긴다(빈도 보고 #78 partial 고지 재검토)
+         "repaired": run.repaired, "removed_claim_ids": run.removed_claim_ids},
         {"question_id": case["id"], "system": "single", "text": render_single(query, single_out, evidence),
          "tokens": (single.prompt_tokens or 0) + (single.completion_tokens or 0),
          "latency_s": round(single.latency_ms / 1000, 2), "model": single.model, "prompt_version": SINGLE_PROMPT_VERSION},

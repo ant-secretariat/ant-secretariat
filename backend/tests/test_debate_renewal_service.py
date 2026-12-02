@@ -217,6 +217,26 @@ async def test_gap_loop_adds_gap_fill_evidence_and_fix_keeps_claim():
     assert run.repaired and not run.partial and run.l1.ok
 
 
+async def test_gap_fill_failure_skips_gap_and_still_repairs():
+    # 보완 검색이 실패해도 job을 실패시키지 않고 보완 없이 1회 수정으로 넘어간다(#153 리뷰). 첫 조회는 그대로 성공
+    async def fetch(company, agenda, query, as_of):
+        if query == "주장 1":
+            raise RuntimeError("도구 실패")
+        return [_doc("c1")]
+    run, llm = await _run([A.VALUATION], llm=FakeLLM([A.VALUATION], bull_ev="S9", fix_ev="S1"), fetch=fetch)
+    assert run.repaired
+    assert all(e.evidence_source == "original" for e in run.result.evidence)  # gap_fill 없음
+    assert llm.calls[-3:] == ["BullOutput", "BearOutput", "JudgeSingleOutput"]  # 1회 수정은 그대로
+
+
+async def test_first_fetch_failure_still_fails_the_run():
+    # 첫 근거 조회 실패는 그대로 올린다(근거 없이 토론하지 않음)
+    async def fetch(company, agenda, query, as_of):
+        raise RuntimeError("도구 실패")
+    with pytest.raises(RuntimeError):
+        await _run([A.VALUATION], fetch=fetch)
+
+
 async def test_gap_loop_with_bundle_adds_only_documents():
     # 보완 검색이 묶음을 돌려줘도 문서만 gap_fill로 더한다. 지표·블록은 첫 조회에서 이미 근거에 있다(#120·#78)
     per = {"metric_id": "per", "name": "PER", "value": 12.3, "display": "12.3배", "as_of": "2026-11-07",

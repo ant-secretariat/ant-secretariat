@@ -17,6 +17,7 @@ from typing import Any, Callable, Literal, Optional
 from pydantic import BaseModel, ConfigDict, ValidationError, create_model
 
 from core.errors import InvalidRequestError
+from observability.tracing import observe
 
 logger = logging.getLogger(__name__)
 
@@ -92,6 +93,15 @@ async def invoke(name: str, args: dict, *, caller: str) -> ToolResult:
         validated = spec.args_schema.model_validate(args).model_dump(exclude_unset=True)
     except ValidationError as exc:
         raise InvalidRequestError(f"{name} 인자 오류: {exc.errors()[0]['loc']}") from exc
+    with observe(f"tool:{name}", as_type="tool", metadata={"caller": caller}) as obs:
+        result = await _run(spec, name, validated, caller)
+        if obs:
+            obs.update(metadata={"caller": caller, "latency_ms": result.latency_ms, "error": result.error},
+                       level="WARNING" if result.error else "DEFAULT")
+        return result
+
+
+async def _run(spec: ToolSpec, name: str, validated: dict, caller: str) -> ToolResult:
     started = time.perf_counter()
     try:
         data = await asyncio.to_thread(spec.fn, **validated)

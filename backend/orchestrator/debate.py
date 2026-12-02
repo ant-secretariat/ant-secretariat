@@ -20,6 +20,7 @@ from core.errors import RateLimitedError, UpstreamUnavailableError
 from core.logging_setup import trace_id_var
 from crawling.config.clock import KST, today_kst
 from functions import job_store
+from observability.tracing import record_generation
 from orchestrator.gate import MESSAGES, alternatives_for, resolve_and_check
 from orchestrator.uncovered import log_uncovered_query
 from orchestrator.worker import JobFailed, JobOutcome
@@ -124,6 +125,11 @@ async def run_debate_job(job: dict, emit) -> JobOutcome:
         fetch_evidence=fetch_evidence, trace_id=job.get("trace_id") or job["job_id"], data_as_of=data_as_of,
         profile=await asyncio.to_thread(_profile, job["user_id"]), emit=emit,
     )
+    for u in run.usage:  # 토론 1건 토큰 상한·워커 동시 수 실측용(Design Doc 4.5)
+        record_generation(f"llm:{u['node']}", model=u.get("model"), input_tokens=u.get("prompt_tokens"),
+                          output_tokens=u.get("completion_tokens"),
+                          metadata={"agenda_id": u.get("agenda_id"), "latency_ms": u.get("latency_ms"),
+                                    "attempts": u.get("attempts")})
     if run.removed_claim_ids:  # MVP는 결과에 고지 없이 로그만(#78)
         logger.info("검증 실패로 뺀 주장: %s %s", job["job_id"], run.removed_claim_ids)
     ready = bool(stored.get("simulation_ready"))

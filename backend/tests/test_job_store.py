@@ -76,3 +76,12 @@ def test_lost_heartbeat_fails_without_retry():
     assert job["status"] == "failed" and job["error_code"] == "worker_lost"
     assert job_store.list_events(job_id)[-1]["type"] == "failed"
     assert job_store.claim_one("w1") is None  # 다시 큐에 넣지 않음
+
+
+def test_reusable_and_daily_count():
+    job = _create()
+    found = job_store.find_reusable_job(user_id="u1", job_type="debate", tickers=["005930"], query="지금 어때?")
+    assert found["job_id"] == job["job_id"]
+    assert job_store.find_reusable_job(user_id="u1", job_type="debate", tickers=["005930"], query=None) is None
+    assert job_store.count_jobs_today("u1", "debate") == 1
+    assert [j["job_id"] for j in job_store.list_user_jobs("u1")] == [job["job_id"]]

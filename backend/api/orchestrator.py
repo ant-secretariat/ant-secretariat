@@ -11,6 +11,7 @@ from fastapi import APIRouter
 from pydantic import BaseModel, Field
 
 from orchestrator.companies import resolve_company_context
+from orchestrator.debate import start_debate
 from orchestrator.schemas import OrchestratorRequest
 from orchestrator.service import run_orchestrator_request
 
@@ -26,9 +27,10 @@ class InsightBoardOrchestrateRequest(BaseModel):
 
 
 class DebateOrchestrateRequest(BaseModel):
-    user_id: str
-    company: str
+    # 3개 이상도 받아서 관문1이 too_many_companies로 거절한다(계약). 5개는 입력 남용 방지 상한
+    companies: List[str] = Field(min_length=1, max_length=5)
     query: Optional[str] = None
+    user_id: str  # shortcut: 세션 쿠키(PR-6) 전까지 바디로 받음
 
 
 @router.post("/insight-board")
@@ -46,10 +48,4 @@ async def orchestrate_insight_board(payload: InsightBoardOrchestrateRequest) -> 
 
 @router.post("/debate")
 async def orchestrate_debate(payload: DebateOrchestrateRequest) -> dict:
-    request = OrchestratorRequest(
-        request_type="debate",
-        user_id=payload.user_id,
-        companies=(resolve_company_context(payload.company),),
-        query=payload.query,
-    )
-    return await run_orchestrator_request(request)
+    return await start_debate(companies=payload.companies, query=payload.query, user_id=payload.user_id)

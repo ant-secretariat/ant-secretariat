@@ -57,11 +57,40 @@ def active_job_of(user_id: str) -> Optional[dict]:
     return rows[0] if rows else None
 
 
+def find_reusable_job(*, user_id: str, job_type: str, tickers: list[str], query: Optional[str] = None,
+                      debate_job_id: Optional[str] = None, include_finished: bool = False) -> Optional[dict]:
+    """같은 요청의 job. 토론은 진행 중인 것만, 시뮬레이션은 끝난 것도(include_finished) 재사용한다(FN-DBT-01)."""
+    statuses = list(ACTIVE) + (["completed"] if include_finished else [])
+    rows = _rows(
+        """select * from agent_jobs
+            where user_id = %s and job_type = %s and tickers = %s and query is not distinct from %s
+              and debate_job_id is not distinct from %s and status = any(%s)
+            order by created_at desc limit 1""",
+        (user_id, job_type, sorted(tickers), query, debate_job_id, statuses),
+    )
+    return rows[0] if rows else None
+
+
+def count_jobs_today(user_id: str, job_type: str) -> int:
+    """오늘(KST) 만든 job 수. 하루 토론 한도에 쓴다. 자정은 파이썬에서 KST로 구한다(DB 시간대 설정과 무관)."""
+    from datetime import datetime
+
+    from crawling.config.clock import KST, today_kst
+
+    midnight = datetime.combine(today_kst(), datetime.min.time(), KST)
+    return _rows("select count(*) as n from agent_jobs where user_id = %s and job_type = %s and created_at >= %s",
+                 (user_id, job_type, midnight))[0]["n"]
+
+
 def get_job(job_id: str) -> dict:
     rows = _rows("select * from agent_jobs where job_id = %s", (job_id,))
     if not rows:
         raise NotFoundError("분석 내역을 찾을 수 없어요.")
     return rows[0]
+
+
+def list_user_jobs(user_id: str, limit: int = 50) -> list[dict]:
+    return _rows("select * from agent_jobs where user_id = %s order by created_at desc limit %s", (user_id, limit))
 
 
 # --- 워커 -------------------------------------------------------------------

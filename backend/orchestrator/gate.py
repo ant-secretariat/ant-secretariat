@@ -51,7 +51,7 @@ def _candidate(r: dict) -> dict:
     return {"ticker": r["ticker"], "company": r["company"]}  # sector·market_cap은 비워 둔다(4.1)
 
 
-async def _alternatives(ticker: str) -> list[dict]:
+async def alternatives_for(ticker: str) -> list[dict]:
     result = await invoke("suggest_alternatives", {"ticker": ticker, "n": 3}, caller=CALLER)
     alternatives = (result.data or {}).get("alternatives")
     if result.error or not alternatives:  # 대안을 못 고르면 공통 오류 화면(503)으로(4.1)
@@ -101,7 +101,7 @@ async def resolve_and_check(inputs: list[str], *, route: tuple[str, Optional[str
     for code, failing in (("uncovered_company", uncovered),
                           ("no_data", [r for r in exact if coverage[r["ticker"]] == "no_data"])):
         if failing:
-            return await reject(code, failing[0], alternatives=await _alternatives(failing[0]["ticker"]))
+            return await reject(code, failing[0], alternatives=await alternatives_for(failing[0]["ticker"]))
 
     tickers = {r["ticker"] for r in exact}
     return GateResult(companies=[_context(r) for r in exact],

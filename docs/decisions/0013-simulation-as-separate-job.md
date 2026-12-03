@@ -40,7 +40,7 @@ queued → running ─┬─ (비교) → debate_completed
 - **상태는 job마다 4종**(`queued`·`running`·`completed`·`failed`). 계약 `JobStatus` 7종을 이렇게 줄입니다.
 - **버튼:** `POST /orchestrate/debate/{job_id}/simulate`(경로는 그대로)가 시뮬레이션 job을 새로 만들어 그 job의 `job_started`를 돌려줍니다. 토론 job_id는 URL로 들어오고 시뮬레이션 job의 `debate_job_id`에 기록됩니다. 워커는 이 칸으로 토론 결과(`macro`·`risk` 아젠다)를 읽습니다.
 - **기준일:** 시뮬레이션은 버튼을 누른 날이 아니라 **토론 job의 `data_as_of`** 로 실행합니다. 다음 날 눌러도 토론 근거와 시뮬레이션 숫자가 같은 날 기준이 됩니다. 봉투 `data_as_of`는 그 기준일의 `sim_params.as_of`입니다.
-- **`simulation_ready`의 뜻:** "버튼을 눌렀는가"가 아니라 **"이 종목을 시뮬레이션할 수 있는가"**(`sim_params` 정상 여부, 11/23 기준 T1 100종목 중 95)입니다. 누르지 않아도 바뀌지 않습니다. 토론 완료 때 저장한 값은 화면 표시·지표용이고, `sim_params`가 매달 다시 계산되므로 **버튼을 누를 때 다시 판정**합니다.
+- **`simulation_ready`의 뜻:** "버튼을 눌렀는가"가 아니라 **"이 종목을 시뮬레이션할 수 있는가"**(GARCH 파라미터가 정상이거나, 아니어도 최근 64거래일 중 수익률이 55개 이상이면 단순 기준선으로 대체해 가능. 계약 `DataStatus.simulation_ready`, #146. 12/03 기준 T1 100종목 모두 가능)입니다. 누르지 않아도 바뀌지 않습니다. 토론 완료 때 저장한 값은 화면 표시·지표용이고, `sim_params`가 매달 다시 계산되므로 **버튼을 누를 때 다시 판정**합니다.
 - **버튼 요청 처리**
 
 | 상황 | 응답 |

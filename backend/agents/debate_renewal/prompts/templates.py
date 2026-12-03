@@ -3,18 +3,18 @@
 문구만 둔다. 메시지 조립은 builder.py, LLM 출력 모양은 outputs.py.
 문구를 바꾸면 PROMPT_VERSION을 올리고, 품질 영향은 기준선 실험(eval/baseline) 수치로 비교한다.
 """
-from agents.debate_renewal.contracts import AgendaId, RiskProfile
+from agents.debate_renewal.contracts import AGENDA_TITLES, AgendaId, RiskProfile
 
 PROMPT_VERSION = "pv-3.1.0"
 
 # 아젠다 풀(D2) 설명. 아젠다 하나에 Bull·Bear를 한 번씩 부르므로 관점만 준다.
 AGENDA_GUIDE: dict[AgendaId, tuple[str, str]] = {
-    AgendaId.VALUATION: ("실적 및 밸류에이션", "최근 실적 흐름, 밸류에이션 지표, 목표주가·투자의견(컨센서스)"),
-    AgendaId.MACRO: ("산업 및 매크로 환경", "업황, 금리·환율 같은 거시 변수, 경쟁 구도"),
-    AgendaId.RISK: ("리스크 요인", "하락 위험, 우려 요인, 그 우려가 과장됐는지 또는 과소평가됐는지"),
-    AgendaId.GROWTH: ("성장 동력", "신사업, 수주, 증설, 신제품"),
-    AgendaId.SHAREHOLDER_RETURN: ("주주환원", "배당, 자사주 매입·소각"),
-    AgendaId.FLOW: ("수급·투자자 동향", "외국인·기관·개인 매매 흐름, 공매도"),
+    AgendaId.VALUATION: (AGENDA_TITLES[AgendaId.VALUATION], "최근 실적 흐름, 밸류에이션 지표, 목표주가·투자의견(컨센서스)"),
+    AgendaId.MACRO: (AGENDA_TITLES[AgendaId.MACRO], "업황, 금리·환율 같은 거시 변수, 경쟁 구도"),
+    AgendaId.RISK: (AGENDA_TITLES[AgendaId.RISK], "하락 위험, 우려 요인, 그 우려가 과장됐는지 또는 과소평가됐는지"),
+    AgendaId.GROWTH: (AGENDA_TITLES[AgendaId.GROWTH], "신사업, 수주, 증설, 신제품"),
+    AgendaId.SHAREHOLDER_RETURN: (AGENDA_TITLES[AgendaId.SHAREHOLDER_RETURN], "배당, 자사주 매입·소각"),
+    AgendaId.FLOW: (AGENDA_TITLES[AgendaId.FLOW], "외국인·기관·개인 매매 흐름, 공매도"),
 }
 
 # 모든 역할에 공통. 금지 표현은 검증 레이어 L1(FORBIDDEN_PATTERNS)이 다시 거른다.

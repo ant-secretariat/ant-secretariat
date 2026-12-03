@@ -164,6 +164,7 @@ async def test_bundle_metrics_become_placeholders_and_are_filled():
     assert run.result.agendas[0].bull.claims[0].text == "PER 12.3배로 낮다"
     first_claim = next(p for e, p in events if e == "claim_completed")
     assert first_claim["claim"]["text"] == "PER 12.3배로 낮다"
+    assert first_claim["agenda_title"] == "실적 및 밸류에이션"
     assert run.l1.ok, run.l1.issues
 
 

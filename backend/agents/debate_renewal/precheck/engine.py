@@ -11,6 +11,7 @@ from typing import Callable, Literal, Optional, Sequence
 from pydantic import BaseModel, Field
 
 from agents.debate_renewal.contracts import (
+    AGENDA_TITLES,
     AgendaId,
     CompanyContext,
     Tier,
@@ -31,16 +32,6 @@ def today_kst() -> date:
 
 class DataStatusUnavailable(LookupError):
     """데이터 현황을 받지 못함. 조회 실패를 '수집 중'이나 '데이터 없음'으로 바꾸지 않는다 (헌법 원칙 III)."""
-
-
-AGENDA_TITLES: dict[AgendaId, str] = {
-    AgendaId.VALUATION: "실적 및 밸류에이션",
-    AgendaId.MACRO: "산업 및 매크로 환경",
-    AgendaId.RISK: "리스크 요인",
-    AgendaId.GROWTH: "성장 동력",
-    AgendaId.SHAREHOLDER_RETURN: "주주환원",
-    AgendaId.FLOW: "수급·투자자 동향",
-}
 
 
 class SourceStatus(BaseModel):

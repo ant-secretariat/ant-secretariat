@@ -17,8 +17,18 @@ from pydantic import BaseModel, ConfigDict, Field
 
 __all__ = [
     "AgendaId", "DataTier", "Tier", "ReasonCode", "NextAction", "RiskProfile",
-    "CompanyContext", "ExcludedAgenda", "PrecheckFlag", "PrecheckResult",
+    "CompanyContext", "ExcludedAgenda", "PrecheckFlag", "PrecheckResult", "AGENDA_TITLES",
 ]
+
+# 아젠다 화면 이름. 거절 메시지·프롬프트·결과 title·진행 이벤트·주제 카드가 모두 여기서 읽는다(FE는 서버가 보낸 이름을 씀).
+AGENDA_TITLES: dict[AgendaId, str] = {
+    AgendaId.VALUATION: "실적 및 밸류에이션",
+    AgendaId.MACRO: "산업 및 매크로 환경",
+    AgendaId.RISK: "리스크 요인",
+    AgendaId.GROWTH: "성장 동력",
+    AgendaId.SHAREHOLDER_RETURN: "주주환원",
+    AgendaId.FLOW: "수급·투자자 동향",
+}
 
 
 class ReasonCode(str, Enum):

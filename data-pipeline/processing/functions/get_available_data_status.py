@@ -43,7 +43,7 @@ STATUS_QUERY = f"""
          where ticker = %(ticker)s and as_of = (select max(as_of) from sensitivities where ticker = %(ticker)s)),
         (select max(as_of) from sensitivities where ticker = %(ticker)s),
         -- 시뮬레이션: as_of가 있으면 그날 이전 가장 최근 파라미터로 판정(시뮬레이션이 실제로 쓸 파라미터와 같게)
-        sim.ok, sim.as_of,
+        coalesce(sim.ok, false) or recent_prices.n - 1 >= 55, sim.as_of,
         report.n, report.latest, news.n, news.latest, disclosure.n, disclosure.latest
     from
         {DOCUMENT_FROM}
@@ -52,6 +52,15 @@ STATUS_QUERY = f"""
             where ticker = %(ticker)s and (%(sim_as_of)s::date is null or as_of <= %(sim_as_of)s::date)
             order by as_of desc limit 1
         ) as sim on true
+        -- GARCH 파라미터를 쓸 수 없어도 대체 기준선(최근 64거래일 중 수익률 55개 이상)으로 시뮬레이션할 수 있다
+        left join (
+            select count(*) as n from (
+                select 1 from price_data
+                where ticker = %(ticker)s and volume > 0
+                  and (%(sim_as_of)s::date is null or trade_date <= %(sim_as_of)s::date)
+                order by trade_date desc limit 64
+            ) recent
+        ) as recent_prices on true
 """
 
 

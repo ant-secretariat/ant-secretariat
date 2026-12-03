@@ -224,3 +224,55 @@ def test_issue_evidence_verify_reports_missing_and_date_mismatch():
         return {"chunks": [{"chunk_id": "a", "published_at": "2026-11-01T09:00:00+09:00"},
                            {"chunk_id": "b", "published_at": "2026-11-05"}], "missing": ["c"]}
     assert verify(rows, db) == ["c: DB에 없음", "b: published_at 2026-11-02 ≠ DB 2026-11-05"]
+
+
+def test_competitor_candidates_rules():
+    # #142: 같은 업종(KIND 또는 WICS 중분류)에서 제품 유사도가 높거나 종목별 상위만 후보. 판정 칸은 비워 둔다
+    from datetime import date
+
+    from competitor_candidates import (DECISION_COLUMNS, candidate_rows, co_mentions, name_pattern,
+                                       overlap_terms)
+
+    companies = [
+        {"ticker": "000001", "name": "가전자", "sector_l2": "반도체", "kind_industry": "반도체 제조업",
+         "main_products": "메모리반도체, 낸드", "market_cap": 100},
+        {"ticker": "000002", "name": "나하이닉스", "sector_l2": "반도체", "kind_industry": "반도체 제조업",
+         "main_products": "D램, 반도체", "market_cap": 50},
+        {"ticker": "000003", "name": "다은행", "sector_l2": "은행", "kind_industry": "은행",
+         "main_products": "예금", "market_cap": 10},
+    ]
+    similarity = [[1, 0.7, 0.9], [0.7, 1, 0.1], [0.9, 0.1, 1]]   # 다은행은 업종이 달라 유사도가 높아도 후보가 아님
+    chunks = [{"chunk_id": "c1", "ticker": "000001", "document_type": "news", "published_at": date(2026, 11, 1),
+               "body": "나하이닉스와 점유율 경쟁"},
+              {"chunk_id": "c2", "ticker": "000002", "document_type": "report", "published_at": date(2026, 10, 1),
+               "body": "가전자는 고객사"}]
+    patterns = {c["ticker"]: name_pattern([c["name"]]) for c in companies}
+    rows = candidate_rows(companies, similarity, co_mentions(chunks, patterns))
+    assert [(r["ticker_a"], r["ticker_b"]) for r in rows] == [("000001", "000002")]
+    row = rows[0]
+    assert row["co_mention_chunks"] == 2 and row["compete_word_chunks"] == 1
+    assert row["chunk_id_candidates"] == "c1; c2"   # 경쟁 단어가 있는 조각이 먼저
+    assert all(row[c] == "" for c in DECISION_COLUMNS)
+    assert overlap_terms("메모리반도체, 낸드", "D램, 반도체") == ["반도체"]   # 짧은 쪽 낱말을 겹치는 제품으로
+
+
+def test_competitor_name_pattern_and_groups():
+    from competitor_candidates import business_group, name_pattern
+
+    kt = name_pattern(["KT"])
+    assert kt.search("KT는 통신") and kt.search("KT, LG유플러스") and not kt.search("KT&G 담배")
+    sk = name_pattern(["SK"])
+    assert not sk.search("SK하이닉스가") and sk.search("SK가 지분")
+    assert business_group("현대차") == business_group("기아") == "현대차"
+    assert business_group("KT") != business_group("KT&G") and business_group("NAVER") is None
+
+
+def test_competitor_holding_pairs_only_between_financial_holdings():
+    from competitor_candidates import candidate_rows
+
+    base = {"sector_l2": "지주", "kind_industry": "기타 금융업", "main_products": "", "market_cap": 1}
+    companies = [{**base, "ticker": "000001", "name": "가금융", "holding_type": "financial"},
+                 {**base, "ticker": "000002", "name": "나금융", "holding_type": "financial"},
+                 {**base, "ticker": "000003", "name": "다지주", "holding_type": "legal"}]
+    rows = candidate_rows(companies, [[1, 0.9, 0.9], [0.9, 1, 0.9], [0.9, 0.9, 1]], {})
+    assert [(r["ticker_a"], r["ticker_b"]) for r in rows] == [("000001", "000002")]

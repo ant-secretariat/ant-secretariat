@@ -154,6 +154,7 @@ def summarize_paths(price_paths: np.ndarray, current_price: float) -> dict:
     order = np.argsort(final_returns)
     pick = {f"p{q}": price_paths[order[min(int(n_paths * q / 100), n_paths - 1)]].tolist() for q in (10, 50, 90)}
     path_min = (price_paths.min(axis=1) - current_price) / current_price
+    by_day = np.percentile(price_paths, QUANTILES, axis=0)   # (분위수, 날짜) 날짜별 가격 분위수(팬차트)
     return {
         "expected_return_pct": float(np.mean(final_returns) * 100),
         "median_return_pct": float(np.median(final_returns) * 100),
@@ -168,6 +169,7 @@ def summarize_paths(price_paths: np.ndarray, current_price: float) -> dict:
             "pessimistic": scenario_summary(pes_mask),
         },
         "percentile_paths": pick,
+        "fan_chart": {f"p{q}": [float(v) for v in row] for q, row in zip(QUANTILES, by_day)},
     }
 
 

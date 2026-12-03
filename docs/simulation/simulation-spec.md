@@ -200,6 +200,24 @@ macro_agenda, risk_agenda = (a if has_claims(a) else None for a in (agendas.get(
 | 최근 1·3개월 실현 변동성 | 실제 일별 수익률 표준편차 × √252 | 데이터 에이전트 `get_derived_snapshot` |
 | 시뮬레이션 변동성(GARCH) | 모형이 낸 향후 30일 변동성을 연율화(× √(252/30)) | 시뮬레이션 |
 
+**결과 키와 단위** (계약 `SimulationResult`, `result_packager.py`)
+
+| 키 | 내용 | 단위 |
+| --- | --- | --- |
+| `summary.median_return_pct` | 30일 뒤 수익률 중앙값(= `quantiles.p50`) | % |
+| `summary.expected_volatility_annualized` | 시뮬레이션 변동성(GARCH, 연율) | 소수(0.35 = 35%). 데이터 에이전트 실현 변동성과 같은 단위 |
+| `summary.var95_pct` | 하위 5% 손실 기준 | %(양수가 손실) |
+| `summary.prob_loss_10pct` | 30일 안에 한 번이라도 −10% 이하로 내려갈 확률 | 0–1 |
+| `quantiles` | 30일 뒤 수익률 5·25·50·75·95% 분위수 | % |
+| `fan_chart` | 날짜별(0일 = 현재가 … 30일) 가격 분위수 | 원 |
+| `what_if[]` | 변수(소문자), 방향, 충격 크기(`shock_sigma`, 1σ), 영향(`impact_pct`)과 95% 구간(`ci_low`·`ci_high`), 방향 확실 여부(`significant`) | % |
+| `historical_volatility_1m` | `get_derived_snapshot`의 최근 1개월 실현 변동성. 데이터 조회를 도구 레지스트리로 옮길 때 채움(그전에는 null) | 소수 |
+| `seed`, `model_id`, `data_as_of` | 재현 정보. `model_id`는 `gjr_garch_fhs_v1` 또는 대체 기준선 `baseline_vol63` | – |
+
+- 계약 밖 키는 두 개입니다. `model_detail`(파라미터·시세·민감도 기준일, 경로 수, 대체 기준선 사유)과 `what_if_unavailable`(토론에서 나왔지만 베타가 없어 영향 크기를 내지 않는 시나리오, 예: 기준금리)입니다.
+- 화면 문장은 결과에 넣지 않습니다(계약에 문장 칸이 없음). 그래서 사용자 성향도 읽지 않고, 온보딩 전 사용자도 그대로 실행합니다.
+- 실패는 계약 `SimulationFailure`(`ticker`, `error_code`, `message`)입니다. `internal_error`의 `message`에는 예외 내용을 넣지 않습니다.
+
 ## 5. 데이터
 
 | 항목 | 상태 | 내용 |
@@ -290,10 +308,10 @@ main의 에이전트 코드(`backend/agents/simulation/`)는 아직 v1입니다.
 
 | 일 | 담당 | 상태 |
 | --- | --- | --- |
-| 평가 도구(walk-forward)와 단순 기준선, 자동 테스트 | 수경 | ❌ |
-| 에이전트를 LSTM에서 파라미터 + 경로 생성 방식으로 교체(출발점 갱신 포함), 시나리오는 민감도 표로(8절) | 수경 | ❌ |
-| 결과 모양 개편, 요약만 저장 | 수경 | ❌ |
-| 호출 모양 변경, 도구 레지스트리로 데이터 조회(파라미터는 토론 기준일 이전 가장 최근 `as_of`) | 수경 | ❌ |
-| 시뮬레이션 묶음에 지수·파라미터 기준일 추가 | 수경 | 🟡 리뷰 중 |
-| 시뮬레이션 job, 버튼 엔드포인트, 시뮬레이션 가능 여부 내려 주기 | 태은 | 🟡 오케스트레이터 기획서 v2.2 |
+| 평가 도구(walk-forward)와 단순 기준선, 자동 테스트 | 수경 | ✅ #126 |
+| 에이전트를 LSTM에서 파라미터 + 경로 생성 방식으로 교체(출발점 갱신 포함), 시나리오는 민감도 표로(8절) | 수경 | ✅ #146 |
+| 결과 모양 개편(계약 `SimulationResult`·`SimulationFailure`), 요약만 저장 | 수경 | 🟡 리뷰 중 |
+| 호출 모양 변경, 도구 레지스트리로 데이터 조회(파라미터는 토론 기준일 이전 가장 최근 `as_of`), 분류기 토큰 기록, `historical_volatility_1m` 채우기 | 수경 | ❌ 다음 PR |
+| 시뮬레이션 묶음에 지수·파라미터 기준일 추가 | 수경 | ✅ #134 |
+| 시뮬레이션 job, 버튼 엔드포인트, 시뮬레이션 가능 여부 내려 주기 | 태은 | ✅ #154(#161로 main 반영) |
 | 토론 결과에 아젠다 ID(`macro`, `risk`) 저장 | 유민 | ✅ `AgendaResult.id` |

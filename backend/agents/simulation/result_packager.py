@@ -1,181 +1,86 @@
-import logging
+"""엔진 결과 → 계약 SimulationResult / SimulationFailure (계약 RunSimulationOutput, 시뮬레이션 기획서 4절).
+
+화면에 보이는 문장은 두지 않고 숫자만 준다(계약에 문장 칸이 없음). 투자 권유로 읽힐 수 있는 해석 문구
+("저점 매수 기회" 등)와 성향별 말투는 지웠다. 계약에 없는 정성 리스크(qualitative_risks)는 MVP에서 뺐다
+(기획서 9절 Q6). 목표주가는 쓰지 않는다(Q7).
+
+단위
+- `quantiles`·`summary.median_return_pct`·`var95_pct`·`what_if[].impact_pct`·`ci_low`·`ci_high`: 30일 수익률 %
+  (var95_pct는 양수가 손실)
+- `fan_chart`: 날짜별(0일 = 현재가, 30일까지) 가격 분위수
+- `summary.expected_volatility_annualized`: 소수(0.35 = 35%). 데이터 에이전트의 실현 변동성(volatility_1m)과 같은 단위
+- `summary.prob_loss_10pct`: 30일 안에 한 번이라도 −10% 이하로 내려갈 확률(0–1)
+"""
+from __future__ import annotations
+
+import math
 from typing import Optional
 
-logger = logging.getLogger(__name__)
-
-RISK_PROFILE_TONE = {
-    "conservative": "conservative",
-    "moderate_conservative": "conservative",
-    "moderate": "moderate",
-    "aggressive": "aggressive",
-    "very_aggressive": "aggressive",
-}
-
-TONE_TEMPLATES = {
-    "conservative": {
-        "outlook_positive": "일부 상승 가능성이 있으나, 변동성 리스크에 주의가 필요합니다.",
-        "outlook_neutral": "수익률이 제한적일 수 있으며, 원금 보전에 유의하시기 바랍니다.",
-        "outlook_negative": "하락 리스크가 크게 나타나고 있어 신중한 접근이 필요합니다.",
-        "what_if_amplified": "해당 리스크 요인이 실현될 경우 손실 폭이 더 커질 수 있습니다.",
-        "what_if_dampened": "해당 리스크 요인의 영향은 제한적으로 나타났습니다.",
-    },
-    "moderate": {
-        "outlook_positive": "상승 가능성이 있으나, 변동성을 감안한 균형 잡힌 접근이 필요합니다.",
-        "outlook_neutral": "중립적인 수익률이 예상되며, 시장 상황을 지켜볼 필요가 있습니다.",
-        "outlook_negative": "하락 가능성이 있어 포트폴리오 내 비중 조정을 고려해볼 수 있습니다.",
-        "what_if_amplified": "해당 리스크 요인 발생 시 수익률에 부정적 영향이 예상됩니다.",
-        "what_if_dampened": "해당 리스크 요인의 영향은 크지 않은 것으로 나타났습니다.",
-    },
-    "aggressive": {
-        "outlook_positive": "상승 모멘텀이 나타나고 있어 적극적인 투자 기회로 볼 수 있습니다.",
-        "outlook_neutral": "뚜렷한 방향성은 없으나, 변동성을 기회로 활용할 수 있는 구간입니다.",
-        "outlook_negative": "단기 조정 가능성이 있으나, 장기 관점에서 저점 매수 기회가 될 수 있습니다.",
-        "what_if_amplified": "해당 리스크 요인이 실현되더라도 장기 관점에서 회복 가능성이 있습니다.",
-        "what_if_dampened": "해당 리스크 요인의 영향이 제한적이어서 투자 매력도가 유지됩니다.",
-    },
-}
+FAILURE_CODES = ("insufficient_history", "timeout", "worker_lost", "internal_error")  # 계약 SimulationFailure.error_code
 
 
-def _get_outlook_key(expected_return_pct: float, upside_probability: float) -> str:
-    if expected_return_pct > 2.0 and upside_probability > 0.55:
-        return "outlook_positive"
-    elif expected_return_pct < -2.0 or upside_probability < 0.45:
-        return "outlook_negative"
-    else:
-        return "outlook_neutral"
+def _pct(log_pct: float) -> float:
+    """% 로그수익률 → % 단순수익률(엔진은 분포를 로그 기준으로 옮긴다)."""
+    return (math.exp(log_pct / 100) - 1) * 100
 
 
-def _build_interpretation(
-    mc_result: dict,
-    tone: str,
-    ticker: str,
-) -> str:
-    base = mc_result["base"]
-    templates = TONE_TEMPLATES[tone]
-    outlook_key = _get_outlook_key(
-        base["expected_return_pct"],
-        base["upside_probability"],
-    )
-    lines = [
-        f"향후 30일 예상 평균 수익률은 {base['expected_return_pct']:.1f}%이며, "
-        f"상승 확률은 {base['upside_probability'] * 100:.0f}%입니다.",
-        templates[outlook_key],
-    ]
-
-    for what_if in mc_result.get("what_if", []):
-        impact = what_if["impact_pct"]
-        if impact is None:   # 베타가 없는 변수(기준금리·소비자물가)는 영향 크기를 말하지 않는다
-            continue
-        variable_name = {
-            "BASE_RATE_KR_up": "기준금리 인상",
-            "BASE_RATE_KR_down": "기준금리 인하",
-            "CPI_KR_up": "물가 상승",
-            "CPI_KR_down": "물가 하락",
-            "KTB_3Y_KR_up": "국고채 3년물 금리 상승",
-            "KTB_3Y_KR_down": "국고채 3년물 금리 하락",
-            "KTB_10Y_KR_up": "국고채 10년물 금리 상승",
-            "KTB_10Y_KR_down": "국고채 10년물 금리 하락",
-            "USD_KRW_up": "환율 상승",
-            "USD_KRW_down": "환율 하락",
-        }.get(f"{what_if['variable']}_{what_if['direction']}", what_if["variable"])
-
-        if impact < -1.0:
-            lines.append(
-                f"[{variable_name} 시나리오] {templates['what_if_amplified']} "
-                f"(예상 수익률 변화: {impact:+.1f}%)"
-            )
-        else:
-            lines.append(
-                f"[{variable_name} 시나리오] {templates['what_if_dampened']} "
-                f"(예상 수익률 변화: {impact:+.1f}%)"
-            )
-
-    return " ".join(lines)
-
-
-def _build_risk_card(
-    mc_result: dict,
-    tone: str,
-    risk_factors: list,
-) -> dict:
-    base = mc_result["base"]
-    pessimistic = base["scenarios"]["pessimistic"]
-
-    quantified_risks = [
-        {
-            "variable": w["variable"],
-            "direction": w["direction"],
-            "impact_pct": w["impact_pct"],
-            "impact_ci95": w.get("impact_ci95"),
-            "direction_uncertain": w.get("direction_uncertain"),
-            "note": w.get("note"),
-        }
-        for w in mc_result.get("what_if", [])
-    ]
-
-    qualitative_risks = []
-
+def _what_if(entry: dict) -> dict:
+    shock = entry["shock"]
+    ci_low, ci_high = entry["impact_ci95"]
     return {
-        "volatility": round(base["volatility"] * 100, 2),
-        "pessimistic_return_pct": round(pessimistic["expected_return_pct"], 2),
-        "quantified_risks": quantified_risks,
-        "qualitative_risks": qualitative_risks,
-        "tone": tone,
+        "variable": entry["variable"].lower(),   # 계약 예시 usd_krw
+        "direction": entry["direction"],
+        "shock_sigma": shock["sigmas"],
+        "impact_pct": round(_pct(entry["impact_log_pct"]), 2),
+        "ci_low": round(_pct(ci_low), 2),
+        "ci_high": round(_pct(ci_high), 2),
+        # 베타의 95% 구간이 0을 포함하면 방향 불확실(계약 significant=false)
+        "significant": not entry["direction_uncertain"],
     }
 
 
-def package_result(
-    ticker: str,
-    mc_result: dict,
-    user_context: dict,
-    risk_factors: list,
-    current_price: float,
-) -> dict:
-
-    risk_profile = user_context.get("risk_profile", "moderate")
-    tone = RISK_PROFILE_TONE.get(risk_profile, "moderate")
-
-    base = mc_result["base"]
-
+def package_result(ticker: str, mc_result: dict, as_of: str,
+                   historical_volatility_1m: Optional[float] = None) -> dict:
+    """run_monte_carlo 결과 → 계약 SimulationResult. 계약 밖 키는 재현 정보(`model_detail`)와
+    영향 크기를 낼 수 없는 시나리오(`what_if_unavailable`) 두 개뿐이다."""
+    base, model = mc_result["base"], mc_result["model"]
+    scenarios = mc_result.get("what_if", [])
     return {
         "ticker": ticker,
-        "current_price": current_price,
-        "simulation_type": "what_if" if mc_result.get("what_if") else "general",
+        "current_price": mc_result["current_price"],
         "summary": {
-            "expected_return_pct": round(base["expected_return_pct"], 2),
-            "upside_probability": round(base["upside_probability"] * 100, 1),
-            "volatility": round(base["volatility"] * 100, 2),
-        },
-        "scenarios": {
-            "optimistic": base["scenarios"]["optimistic"],
-            "neutral": base["scenarios"]["neutral"],
-            "pessimistic": base["scenarios"]["pessimistic"],
-        },
-        "chart_data": {
-            "base": base["percentile_paths"],
-            "what_if": [
-                {
-                    "variable": w["variable"],
-                    "direction": w["direction"],
-                    "paths": w["result"]["percentile_paths"],
-                }
-                for w in mc_result.get("what_if", []) if w.get("result")
-            ],
-        },
-        "interpretation": _build_interpretation(mc_result, tone, ticker),
-        "risk_card": _build_risk_card(mc_result, tone, risk_factors),
-        # 새 엔진의 분위수·위험 지표·재현 정보(결과 모양 개편 전까지 덧붙여 둠)
-        "distribution": {
             "median_return_pct": round(base["median_return_pct"], 2),
-            "quantiles_pct": {k: round(v, 2) for k, v in base["quantiles_pct"].items()},
+            "expected_volatility_annualized": round(model["simulated_vol_annual"], 4),
             "var95_pct": round(base["var95_pct"], 2),
-            "drop10_probability": round(base["drop10_probability"] * 100, 1),
+            "prob_loss_10pct": round(base["drop10_probability"], 4),
         },
-        "model": mc_result.get("model"),
-        "user_profile": {
-            "risk_profile": risk_profile,
-            "investment_goal": user_context.get("investment_goal"),
+        "quantiles": {k: round(v, 2) for k, v in base["quantiles_pct"].items()},
+        "fan_chart": {k: [round(v, 2) for v in row] for k, row in base["fan_chart"].items()},
+        "what_if": [_what_if(w) for w in scenarios if w.get("impact_log_pct") is not None],
+        "historical_volatility_1m": historical_volatility_1m,
+        "seed": model["seed"],
+        "model_id": model["model_id"],
+        "data_as_of": as_of,
+        # 계약 밖(재현 정보, 기획서 4절): 파라미터·시세·민감도 기준일과 대체 기준선 사유
+        "model_detail": {
+            "params_as_of": model["params_as_of"],
+            "price_as_of": model["price_as_of"],
+            "sensitivities_as_of": model["sensitivities_as_of"],
+            "horizon_days": model["horizon_days"],
+            "n_paths": model["n_paths"],
+            "fallback_reason": model["fallback_reason"],
+            "method_note": model["method_note"],
         },
+        # 계약 밖: 토론에서 나왔지만 베타가 없어 영향 크기를 내지 않는 시나리오(기준금리·소비자물가 등)
+        "what_if_unavailable": [
+            {"variable": w["variable"].lower(), "direction": w["direction"], "note": w.get("note")}
+            for w in scenarios if w.get("impact_log_pct") is None
+        ],
     }
 
 
+def failure(ticker: str, error_code: str, message: str) -> dict:
+    """계약 SimulationFailure."""
+    if error_code not in FAILURE_CODES:
+        error_code = "internal_error"
+    return {"ticker": ticker, "error_code": error_code, "message": message}

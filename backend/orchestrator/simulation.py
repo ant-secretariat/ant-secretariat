@@ -69,9 +69,8 @@ async def run_simulation_job(job: dict, emit) -> JobOutcome:
     result = await asyncio.to_thread(asyncio.run, run_simulation(
         ticker=job["companies"][0]["ticker"], user_id=job["user_id"], agenda_2=_macro_agenda(debate["result"]),
         as_of=str(job["data_as_of"])))  # 토론 기준일로 실행(#128). as_of 인자는 #146
-    if result.get("error"):
-        code = "insufficient_history" if result["error"] == "데이터 부족" else "internal_error"
-        logger.info("시뮬레이션 실패: %s %s", job["job_id"], result.get("message"))
-        raise JobFailed(code, "simulation_started")
+    if "error_code" in result:  # 계약 SimulationFailure
+        logger.info("시뮬레이션 실패: %s %s %s", job["job_id"], result["error_code"], result.get("message"))
+        raise JobFailed(result["error_code"], "simulation_started")
     await emit("simulation_completed", {})
     return JobOutcome(result)

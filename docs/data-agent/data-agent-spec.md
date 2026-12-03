@@ -185,9 +185,24 @@
 | `metrics` | 그 아젠다의 지표 **목록**. 항목마다 `get_metric` 결과 그대로(`value`, `unit`, `display`, `as_of`, `reason`). 값이 없는 지표도 빼지 않고 `value: null`과 사유를 둠 | `get_metric` |
 | `documents` | 문서 검색 결과(`query`, `mode`, `results[]`). 질문이 없어도 아젠다 키워드로 항상 검색. 아젠다당 5개, 문서 종류가 여럿이면 종류별로 최소 1개씩 섞음(예: 리포트 3 + 뉴스 2). 결과가 0건이면 리포트 → 뉴스 → 공시 순으로 한 번 더 넓혀 찾고 `widened: true` 표시 | `search_documents` |
 
+**아젠다 → 블록 → 함수 (한눈에 보기)**
+
+- 아젠다(`intent`) 이름과 블록 이름은 서로 다른 것입니다. `valuation`·`flow`·`macro`처럼 같은 단어여도 1:1로 대응하지 않습니다(예: `risk` 아젠다에는 `risk` 블록이 없고 `price_trend`·`disclosures`를 받습니다).
+- 데이터 함수는 데이터 출처와 갱신 주기 단위로 나눕니다. `get_derived_snapshot`은 부를 때 바로 계산하는 4묶음을, `get_sensitivities`는 매달 배치로 계산한 값을 줍니다. 블록은 그 결과를 아젠다에 맞게 보여 주는 단위입니다. 그래서 함수와 블록은 1:N일 수 있습니다(`get_derived_snapshot` 한 번에 블록 4개, 나머지는 함수 하나에 블록 하나).
+- `get_derived_snapshot`은 `get_agent_context` 호출(아젠다) 한 번당 한 번 부르고, 계산 근거 블록이 없는 아젠다(`shareholder_return`, `macro`)에서는 부르지 않습니다. 토론 한 건에서는 계산 근거 블록이 필요한 아젠다 수만큼 불립니다.
+
+| 아젠다 (`intent`) | 받는 블록 | 블록을 만드는 함수 |
+| --- | --- | --- |
+| `valuation` | `valuation`, `price_trend` / `target_price` / `financials` | `get_derived_snapshot` / `get_target_price_data` / `get_financials` |
+| `growth` | `fundamental_trend` / `financials` | `get_derived_snapshot` / `get_financials` |
+| `risk` | `price_trend` / `disclosures` | `get_derived_snapshot` / `get_disclosure_data` |
+| `flow` | `flow` | `get_derived_snapshot` |
+| `shareholder_return` | `disclosures`(주주환원 공시만) | `get_disclosure_data` |
+| `macro` | `macro` / `index` / `sensitivities` | `get_macro_data` / `get_index_data` / `get_sensitivities` |
+
 **intent별 지표·블록**
 
-- 묶음 블록: `target_price`·`financials`·`disclosures`·`macro`·`index`·`sensitivities`(#110), 계산 근거 `valuation`·`fundamental_trend`·`price_trend`·`flow`(`get_derived_snapshot`을 묶음당 한 번 불러 꺼냄). 계산 근거 블록에서는 그 아젠다의 `metrics`에 이미 있는 값을 뺍니다(같은 숫자를 두 곳에서 보지 않게). 토론 쪽 근거 변환(#120 `structured.py`)에 이 4개 블록의 요약 문장을 더해야 근거로 쓰입니다.
+- 묶음 블록: `target_price`·`financials`·`disclosures`·`macro`·`index`·`sensitivities`(#110), 계산 근거 `valuation`·`fundamental_trend`·`price_trend`·`flow`(`get_derived_snapshot`을 `get_agent_context` 호출 한 번당 한 번 불러 꺼냄). 계산 근거 블록에서는 그 아젠다의 `metrics`에 이미 있는 값을 뺍니다(같은 숫자를 두 곳에서 보지 않게). 토론 쪽 근거 변환(#120 `structured.py`)에 이 4개 블록의 요약 문장을 더해야 근거로 쓰입니다.
 
 | intent | `metrics` (metric_id) | 추가 블록 | 문서 종류 | precheck 데이터가 묶음 어디에 있나 |
 | --- | --- | --- | --- | --- |
@@ -224,7 +239,7 @@
 | `index` | 코스피·코스닥 일별 종가 | 최근 60거래일 | `get_index_data` |
 | `sensitivities` | **시장 효과를 뺀 값만**(`adjusted`, `certain`, `q_value`)과 기준일. 원래 상관(`raw`)은 넣지 않음(ADR 0011은 시장 효과를 빼지 않은 관계를 노출하지 않음). 코스피는 시장 자체라 시장 효과를 뺀 값이 없어 빼고, 시장 베타는 시뮬레이션이 `sensitivities` 표에서 씀 | 일별 3(국고채 3·10년, 원/달러), 월별 3(브렌트유, 소비자물가, D램 수출물가) | `get_sensitivities` |
 
-- `get_derived_snapshot`은 한 번만 부르고, 아젠다에 필요한 블록만 꺼냅니다(종목당 약 1초).
+- `get_derived_snapshot`은 `get_agent_context` 호출(아젠다) 한 번당 한 번만 부르고, 그 아젠다에 필요한 블록만 꺼냅니다(한 번에 약 1초). 토론 한 건 전체에서 한 번이 아닙니다.
 - **같은 숫자를 두 군데 두지 않습니다.** 블록에는 `metrics`에 없는 값만 둡니다. 숫자 출처가 둘이면 치환 값과 근거 문장이 어긋날 수 있습니다(#84 Q4).
 - `sensitivities`에는 주의 문구를 같이 넣습니다: "월별 상관은 함께 움직인 정도이고 인과가 아님". 엣지 노출 여부는 온톨로지(`get_ontology_context`)가 따로 판단합니다.
 - 예상 시간: 아젠다 하나에 약 1.5–3초. 토론이 `data_status`를 넘기면 상태 조회(0.3–1초)는 빠집니다.

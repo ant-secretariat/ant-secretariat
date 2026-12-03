@@ -1,4 +1,4 @@
-"""단일 모드 토론 실행 (기획서 v3.0 D6·D7·D8).
+"""토론 실행 (기획서 v3.0 D6·D7·D8). 단일 모드는 이 파일, 비교 모드(D3)는 compare_flow.py.
 
 흐름: 아젠다별 근거 → (아젠다끼리 병렬) Bull → Bear → Judge → DebateResult 조립 → L1 검사.
 
@@ -85,7 +85,7 @@ def _usage(node: str, agenda: Optional[AgendaId], r: LLMResult) -> dict:
 async def run_debate(
     *,
     query: str,
-    company: CompanyMeta,
+    companies: Sequence[CompanyMeta],
     precheck: PrecheckResult,
     fetch_evidence: EvidenceFetcher,
     trace_id: str,
@@ -93,11 +93,26 @@ async def run_debate(
     profile: Optional[UserProfile] = None,
     emit: Optional[Emit] = None,
     llm_client: Any = None,
+    mentions: Any = None,
 ) -> DebateRun:
-    if precheck.verdict == "reject" or precheck.mode != "single" or not precheck.allowed_agendas:
-        raise ValueError("run_debate(단일)는 통과한 단일 모드 precheck 결과만 받는다")
+    """`companies`는 사용자가 고른 순서(계약 C12). 종목 수는 precheck.mode와 맞아야 한다: single 1개, compare 2개.
+
+    `mentions`는 질문의 `extract_company_mentions` 결과. 비교 모드 대칭 검색 질문을 만들 때만 쓴다(#127 7번).
+    """
+    companies = list(companies)
+    want = {"single": 1, "compare": 2}[precheck.mode]
+    if precheck.verdict == "reject" or not precheck.allowed_agendas or len(companies) != want:
+        raise ValueError("run_debate는 통과한 precheck 결과와 모드에 맞는 종목 수(single 1, compare 2)만 받는다")
+    if precheck.mode == "compare" and companies[0].ticker == companies[1].ticker:
+        raise ValueError("비교 모드의 두 종목은 서로 달라야 한다")
     profile = profile or UserProfile()
     emit = emit or _noop
+    if precheck.mode == "compare":
+        from agents.debate_renewal.compare_flow import run_compare
+        return await run_compare(query=query, companies=companies, precheck=precheck, fetch_evidence=fetch_evidence,
+                                 trace_id=trace_id, data_as_of=data_as_of, profile=profile, emit=emit,
+                                 llm_client=llm_client, mentions=mentions)
+    company = companies[0]
     agendas = list(precheck.allowed_agendas)
     usage: list[dict] = []
 

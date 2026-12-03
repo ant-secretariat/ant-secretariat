@@ -9,7 +9,6 @@ from agents.debate_renewal.precheck import DataStatusUnavailable
 from core.errors import RateLimitedError, UpstreamUnavailableError
 from orchestrator import debate
 from orchestrator.gate import GateResult
-from orchestrator.worker import JobFailed
 from tools.registry import ToolResult
 
 STATUS = {"report_count": 5, "news_count": 1, "disclosure_count": 0, "derived_snapshot_available": True,
@@ -98,7 +97,7 @@ def test_worker_handler_passes_job_values_to_run_debate(monkeypatch):
 
     async def fake_run_debate(**kw):
         seen.update(kw)
-        await kw["fetch_evidence"](kw["company"], PASS.allowed_agendas[0], kw["query"], kw["data_as_of"])
+        await kw["fetch_evidence"](kw["companies"][0], PASS.allowed_agendas[0], kw["query"], kw["data_as_of"])
         return SimpleNamespace(result=SimpleNamespace(model_dump=lambda mode: {"ok": True}), removed_claim_ids=[], usage=[])
 
     monkeypatch.setattr(debate, "invoke", fake_invoke)
@@ -114,6 +113,35 @@ def test_worker_handler_passes_job_values_to_run_debate(monkeypatch):
     name, args, caller = seen["invoke"]
     assert (name, caller) == ("get_agent_context", "debate")
     assert args["query"] is None and args["as_of"] == "2026-12-02" and args["data_status"] == STATUS  # 버튼 경로
+    assert [c.ticker for c in seen["companies"]] == ["005930"] and seen["mentions"] is None
 
-    with pytest.raises(JobFailed):
-        asyncio.run(debate.run_debate_job({**job, "mode": "compare"}, emit=None))
+
+def test_worker_compare_passes_both_companies_and_never_simulates(monkeypatch):
+    seen = {"invoke": []}
+
+    async def fake_invoke(name, args, *, caller):
+        seen["invoke"].append((name, args))
+        return ToolResult({"mentions": [{"mention": "하이닉스", "ticker": "000660"}]} if name == "extract_company_mentions"
+                          else {"metrics": []})
+
+    async def fake_run_debate(**kw):
+        seen.update(kw)
+        await kw["fetch_evidence"](kw["companies"][1], PASS.allowed_agendas[0], "q", kw["data_as_of"])
+        return SimpleNamespace(result=SimpleNamespace(model_dump=lambda mode: {"ok": True}), removed_claim_ids=[], usage=[])
+
+    monkeypatch.setattr(debate, "invoke", fake_invoke)
+    monkeypatch.setattr(debate, "run_debate", fake_run_debate)
+    monkeypatch.setattr(debate, "_profile", lambda user_id: None)
+    hynix = {"ticker": "000660", "company": "SK하이닉스", "sector": "IT", "data_tier": "news_only",
+             "simulation_ready": True, "data_status": {"x": 1}}
+    job = {"job_id": "debate_2", "user_id": "u1", "mode": "compare", "query": "삼성전자랑 하이닉스 비교",
+           "data_as_of": "2026-12-02", "trace_id": "t2", "precheck": {**PASS.model_dump(mode="json"), "mode": "compare"},
+           "companies": [{"ticker": "005930", "company": "삼성전자", "sector": "IT", "data_tier": "report",
+                          "simulation_ready": True, "data_status": STATUS}, hynix]}
+    outcome = asyncio.run(debate.run_debate_job(job, emit=None))
+    assert outcome.simulation_ready is False and outcome.completed_payload == {"simulation_ready": False}
+    assert [c.ticker for c in seen["companies"]] == ["005930", "000660"]  # 사용자가 고른 순서
+    assert seen["mentions"]["mentions"][0]["ticker"] == "000660"
+    (n1, a1), (n2, a2) = seen["invoke"]
+    assert n1 == "extract_company_mentions" and a1 == {"text": "삼성전자랑 하이닉스 비교"}
+    assert n2 == "get_agent_context" and a2["ticker"] == "000660" and a2["data_status"] == {"x": 1}  # 종목별 상태

@@ -83,7 +83,7 @@ async def run_case(case: dict, ctx: CaseContext, snapshot_tag: str, *, llm_clien
 
     started = time.perf_counter()
     run = await run_debate(
-        query=query, company=ctx.company, fetch_evidence=same_rows, trace_id=f"baseline-{case['id']}",
+        query=query, companies=[ctx.company], fetch_evidence=same_rows, trace_id=f"baseline-{case['id']}",
         precheck=PrecheckResult(verdict="full", mode="single", allowed_agendas=[agenda], dictionary_version="baseline"),
         data_as_of=ctx.search.get("as_of"), llm_client=llm_client)
     debate_s = time.perf_counter() - started

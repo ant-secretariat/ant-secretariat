@@ -5,13 +5,6 @@ export type Company = {
   aliases?: string[];
 };
 
-export type DataStatus = {
-  ticker: string;
-  company: string;
-  available: Record<string, boolean>;
-  latest: Record<string, string | null>;
-};
-
 export type InsightFeature = "price" | "macro" | "disclosure";
 
 export type InsightBoardResult = {
@@ -38,105 +31,89 @@ export type TrendReportResult = {
   data_status: Record<string, unknown>;
 };
 
-export type JobStatus =
-  | "queued"
-  | "running"
-  | "debate_completed"
-  | "simulation_running"
-  | "completed"
-  | "failed";
+export type JobStatus = "queued" | "running" | "completed" | "failed";
 
 export type DebateJob = {
   job_id: string;
   user_id: string;
-  job_type: "debate";
+  job_type: "debate" | "simulation";
   ticker: string;
   company: string;
   sector: string;
   status: JobStatus;
-  error_message: string;
+  debate_job_id: string | null;
+  data_as_of: string | null;
+  simulation_ready: boolean | null;
+  error_code: string | null;
+  failed_stage: string | null;
   created_at: string;
   updated_at: string;
-  request: Record<string, unknown>;
-  partial_result?: DebatePartialResult;
-  debate_result?: DebateResult;
-  simulation_result?: SimulationResult | Record<string, never>;
 };
 
-export type DebatePartialResult = {
-  stage?: string;
-  ticker?: string;
-  company?: string;
-  query?: string;
-  data_richness?: string;
-  bull_output?: {
-    agendas?: Array<{
-      agenda_id?: number;
-      agenda_title?: string;
-      arguments?: DebateArgument[];
-      summary?: string;
-    }>;
-    overall_summary?: string;
-  };
-  bear_output?: {
-    agendas?: Array<{
-      agenda_id?: number;
-      agenda_title?: string;
-      arguments?: DebateArgument[];
-      summary?: string;
-      bull_claim?: string;
-    }>;
-    overall_summary?: string;
-  };
-  judge_output?: {
-    agenda_verdicts?: Array<{
-      agenda_id?: number;
-      agenda_title?: string;
-      winner?: string;
-      reasoning?: string;
-      key_point?: string;
-    }>;
-    overall_verdict?: Record<string, unknown>;
-  };
-  updated_at?: string;
+export type NextAction = { type: string; label?: string; payload?: Record<string, unknown> | null };
+export type Reason = { code: string; message: string; next_action: NextAction | null };
+
+export type JobStartedEnvelope = {
+  status: "job_started";
+  job: { job_id: string; reused: boolean };
+};
+export type RejectedEnvelope = { status: "rejected"; reason: Reason };
+
+export type JobEvent = { seq: number; type: string; payload: Record<string, unknown> };
+
+export type Claim = {
+  claim_id: string;
+  text: string;
+  claim_type: string;
+  evidence_ids: string[];
+};
+
+export type Evidence = {
+  evidence_id: string;
+  chunk_id?: string;
+  document_type?: string;
+  title: string;
+  source?: string;
+  author_org?: string | null;
+  date: string | null;
+  url?: string | null;
+  content_preview?: string;
+};
+
+export type AgendaResult = {
+  id: string;
+  title: string;
+  bull: { claims: Claim[]; confidence: string | null };
+  bear: { bull_claim_ref: string | null; agreed_points: string[]; claims: Claim[]; confidence: string | null };
+  verdict: { winner: string; reason: string; score: { bull: number; bear: number } | null };
+  rebuttal_round?: number;
+};
+
+export type OverallVerdict = {
+  stance: string;
+  confidence: number | null;
+  bull_score: number | null;
+  bear_score: number | null;
+  final_brief: string;
+  caution: string | null;
+  points_to_check: string[];
 };
 
 export type DebateResult = {
-  debate_result?: {
-    meta: {
-      ticker: string;
-      company: string;
-      query: string;
-      user_id: string;
-      timestamp: string;
-      data_richness: string;
-    };
-    agendas: DebateAgenda[];
-    judge: {
-      user_profile: Record<string, unknown>;
-      overall_verdict: Record<string, unknown>;
-    };
+  meta: {
+    data_as_of: string | null;
+    generated_at: string;
+    mode: string;
+    company?: string;
+    ticker?: string;
+    data_richness?: string;
   };
+  agendas: AgendaResult[];
+  evidence: Evidence[];
+  judge: { overall_verdict: OverallVerdict };
 };
 
-export type DebateAgenda = {
-  agenda_id: number;
-  agenda_title: string;
-  bull: {
-    arguments: DebateArgument[];
-    summary: string;
-  };
-  bear: {
-    arguments: DebateArgument[];
-    summary: string;
-  };
-  verdict: {
-    winner: string;
-    reasoning: string;
-    key_point: string;
-  };
-};
-
+// 화면 표시용 근거 한 줄(DebateChat)
 export type DebateArgument = {
   title?: string;
   content?: string;
@@ -148,47 +125,36 @@ export type DebateArgument = {
   relation_evidence?: Array<{ title: string; body: string }>;
 };
 
-export type SimulationResult = {
-  ticker?: string;
-  current_price?: number;
-  simulation_type?: string;
-  summary?: {
-    expected_return_pct: number;
-    upside_probability: number;
-    volatility: number;
-  };
-  scenarios?: Record<string, unknown>;
-  chart_data?: {
-    base?: PercentilePath;
-    what_if?: Array<{
-      variable: string;
-      direction: string;
-      paths: PercentilePath;
-    }>;
-  };
-  interpretation?: string;
-  risk_card?: {
-    volatility?: number;
-    pessimistic_return_pct?: number;
-    quantified_risks?: Array<{
-      variable: string;
-      direction: string;
-      impact_pct: number;
-    }>;
-    tone?: string;
-  };
-  user_profile?: Record<string, unknown>;
-  error?: string;
-  message?: string;
-};
-
 export type PercentilePath = {
   p5?: number[];
-  p10?: number[];
+  p25?: number[];
   p50?: number[];
-  p90?: number[];
+  p75?: number[];
   p95?: number[];
   [key: string]: number[] | undefined;
+};
+
+export type SimulationResult = {
+  ticker: string;
+  current_price: number;
+  summary: {
+    median_return_pct: number;
+    expected_volatility_annualized: number;
+    var95_pct: number;
+    prob_loss_10pct: number;
+  };
+  quantiles: Record<"p5" | "p25" | "p50" | "p75" | "p95", number>;
+  fan_chart: PercentilePath;
+  data_as_of: string | null;
+};
+
+export type SimulationFailure = { ticker: string; error_code: string; message: string };
+
+export type SimulationRead = {
+  job_id: string;
+  simulation_job_id: string | null;
+  status: JobStatus | null;
+  simulation_result: SimulationResult | SimulationFailure | null;
 };
 
 export type UserContext = {

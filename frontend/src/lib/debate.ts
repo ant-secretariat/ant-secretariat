@@ -1,14 +1,61 @@
-import type { DebateJob } from "../types";
+import type { ChatAgenda } from "../components/DebateChat";
+import type { Claim, DebateArgument, DebateJob, DebateResult, JobEvent } from "../types";
+
+// 진행 이벤트가 몇 단계까지 왔는지. 아젠다끼리 병렬이라 가장 멀리 간 이벤트를 쓴다.
+const eventStep: Record<string, number> = {
+  data_collected: 1,
+  bull_completed: 2,
+  bear_completed: 3,
+  judge_completed: 4,
+  verifying: 4,
+  completed: 5,
+};
 
 /** DebateStepper 단계: 자료 0, 찬성 1, 반대 2, 판정 3, 완료 4(끝나면 5). */
-export function debateStep(job: Pick<DebateJob, "status" | "partial_result">) {
-  if (job.status === "completed" || job.status === "debate_completed" || job.status === "simulation_running") return 5;
-  const stage = job.partial_result?.stage;
-  if (stage === "judge_completed") return 4;
-  if (stage === "bear_completed") return 3;
-  if (stage === "bull_completed") return 2;
-  if (stage === "data_collected") return 1;
-  return 0;
+export function debateStep(events: JobEvent[]) {
+  return events.reduce((step, e) => {
+    const s = e.type === "claim_completed" ? (e.payload.role === "bear" ? 2 : 1) : eventStep[e.type] ?? 0;
+    return Math.max(step, s);
+  }, 0);
+}
+
+// 서버 AgendaId → 화면 이름 (precheck/engine.py AGENDA_TITLES와 같은 값)
+export const AGENDA_TITLES: Record<string, string> = {
+  valuation: "실적 및 밸류에이션",
+  macro: "산업 및 매크로 환경",
+  risk: "리스크 요인",
+  growth: "성장 동력",
+  shareholder_return: "주주환원",
+  flow: "수급·투자자 동향",
+};
+
+/** 진행 중: claim_completed 이벤트를 아젠다별 대화로 모은다. */
+export function eventsToChat(events: JobEvent[]): ChatAgenda[] {
+  const byId = new Map<string, ChatAgenda>();
+  for (const e of events) {
+    if (e.type !== "claim_completed") continue;
+    const id = String(e.payload.agenda_id);
+    const role = e.payload.role === "bear" ? "bear" : "bull";
+    const agenda = byId.get(id) ?? { id, title: AGENDA_TITLES[id] ?? id, bull: { arguments: [] }, bear: { arguments: [] } };
+    agenda[role]!.arguments!.push({ content: (e.payload.claim as Claim).text });
+    byId.set(id, agenda);
+  }
+  return [...byId.values()];
+}
+
+/** 결과: DebateResult v3를 대화 화면 모양으로. 근거는 첫 근거의 제목·날짜만 보여 준다. */
+export function resultToChat(result: DebateResult): ChatAgenda[] {
+  const evidence = new Map(result.evidence.map((e) => [e.evidence_id, e]));
+  const toArg = (c: Claim): DebateArgument => {
+    const ev = evidence.get(c.evidence_ids[0]);
+    return { content: c.text, source_title: ev?.title, source_date: ev?.date ?? undefined };
+  };
+  return result.agendas.map((a) => {
+    const target = a.bull.claims.find((c) => c.claim_id === a.bear.bull_claim_ref)?.text;
+    const bear = a.bear.claims.map(toArg);
+    if (bear[0] && target) bear[0].rebuttal_target = target;
+    return { id: a.id, title: a.title, bull: { arguments: a.bull.claims.map(toArg) }, bear: { arguments: bear }, reasoning: a.verdict.reason };
+  });
 }
 
 export const stepHeadline = [

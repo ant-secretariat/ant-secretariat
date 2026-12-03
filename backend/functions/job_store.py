@@ -71,6 +71,13 @@ def find_reusable_job(*, user_id: str, job_type: str, tickers: list[str], query:
     return rows[0] if rows else None
 
 
+def latest_simulation_of(debate_job_id: str) -> Optional[dict]:
+    """그 토론의 가장 최근 시뮬레이션 job(ADR 0013). 없으면 None."""
+    rows = _rows("""select * from agent_jobs where job_type = 'simulation' and debate_job_id = %s
+                     order by created_at desc limit 1""", (debate_job_id,))
+    return rows[0] if rows else None
+
+
 def count_jobs_today(user_id: str, job_type: str) -> int:
     """오늘(KST) 만든 job 수. 하루 토론 한도에 쓴다. 자정은 파이썬에서 KST로 구한다(DB 시간대 설정과 무관)."""
     from datetime import datetime

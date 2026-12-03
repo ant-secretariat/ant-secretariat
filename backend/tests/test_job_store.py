@@ -85,3 +85,11 @@ def test_reusable_and_daily_count():
     assert job_store.find_reusable_job(user_id="u1", job_type="debate", tickers=["005930"], query=None) is None
     assert job_store.count_jobs_today("u1", "debate") == 1
     assert [j["job_id"] for j in job_store.list_user_jobs("u1")] == [job["job_id"]]
+
+
+def test_latest_simulation_of_debate():
+    debate = _create()
+    assert job_store.latest_simulation_of(debate["job_id"]) is None
+    sim = job_store.create_job(user_id="u2", job_type="simulation", companies=COMPANY, data_as_of="2026-12-02",
+                               trace_id="t2", mode="single", debate_job_id=debate["job_id"])
+    assert job_store.latest_simulation_of(debate["job_id"])["job_id"] == sim["job_id"]

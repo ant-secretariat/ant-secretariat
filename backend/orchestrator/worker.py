@@ -158,8 +158,10 @@ class Worker:
 
 async def main() -> None:
     from orchestrator.debate import run_debate_job
+    from orchestrator.simulation import run_simulation_job
 
     HANDLERS["debate"] = run_debate_job
+    HANDLERS["simulation"] = run_simulation_job
     worker = Worker()
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGTERM, signal.SIGINT):

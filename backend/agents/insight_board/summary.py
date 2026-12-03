@@ -8,6 +8,9 @@ from collections import Counter
 from typing import Optional
 
 VOLATILITY_LABEL = "최근 1개월 변동성 상위 20%"  # 기준값이 핵심 종목 volatility_1m의 상위 20% 값이다
+# 공시 분류 코드(data-pipeline disclosure_chunks_loader.CATEGORY_RULES) → 한글. LLM 코멘트에 영어 코드가 섞이지 않게
+DISCLOSURE_TYPE_NAMES = {"earnings": "실적", "contract": "공급계약", "shareholder_return": "주주환원",
+                         "capital": "증자·사채 발행", "investment": "투자·인수합병", "risk": "위험 관련", "other": "기타"}
 
 
 def _price(item: dict, snapshot: Optional[dict]) -> dict:
@@ -31,7 +34,7 @@ def _price(item: dict, snapshot: Optional[dict]) -> dict:
 def _disclosure(item: dict) -> dict:
     rows = item["data"]["disclosures"]  # 최신순
     return {"ticker": item["ticker"], "company": item["company"], "count": len(rows),
-            "by_type": dict(Counter(d.get("disclosure_type") or "기타" for d in rows)),
+            "by_type": dict(Counter(DISCLOSURE_TYPE_NAMES.get(d.get("disclosure_type"), "기타") for d in rows)),
             "latest_titles": [d["title"] for d in rows[:3]]}
 
 

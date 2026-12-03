@@ -144,10 +144,10 @@ def test_price_change_within_tenth_percent_is_flat():
 
 def test_disclosure_summary_counts_types_and_titles():
     item = {"ticker": "005930", "company": "삼성전자", "status": "ok", "data": {"disclosures": [
-        {"title": f"공시{n}", "disclosure_type": "주요사항" if n % 2 else None} for n in range(4)]}}
+        {"title": f"공시{n}", "disclosure_type": ["earnings", None, "other", "earnings"][n]} for n in range(4)]}}
     summary = summarize_for_comment("disclosure", [item], {})
     assert summary["companies"][0] == {"ticker": "005930", "company": "삼성전자", "count": 4,
-                                       "by_type": {"기타": 2, "주요사항": 2}, "latest_titles": ["공시0", "공시1", "공시2"]}
+                                       "by_type": {"실적": 2, "기타": 2}, "latest_titles": ["공시0", "공시1", "공시2"]}
     assert compute_badges("disclosure", summary)[0]["label"] == "공시 4건"
 
 

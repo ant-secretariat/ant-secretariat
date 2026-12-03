@@ -124,7 +124,7 @@ async def complete_structured(
                 )
         except openai.APIError as exc:
             if _is_unavailable(exc):
-                logger.warning("debate llm unavailable model=%s err=%s", model, type(exc).__name__)
+                logger.warning("solar llm unavailable model=%s err=%s", model, type(exc).__name__)
                 raise LLMUnavailableError(_UNAVAILABLE_MESSAGE) from exc
             raise
 
@@ -137,7 +137,7 @@ async def complete_structured(
         try:
             output = output_model.model_validate_json(content)
         except ValidationError as exc:
-            logger.warning("debate llm invalid output model=%s attempt=%d errors=%d",
+            logger.warning("solar llm invalid output model=%s attempt=%d errors=%d",
                            model, attempt, exc.error_count())
             if attempt > FORMAT_RETRIES:
                 raise LLMOutputInvalidError(_INVALID_MESSAGE) from exc

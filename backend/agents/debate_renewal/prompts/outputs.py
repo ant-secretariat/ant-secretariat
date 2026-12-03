@@ -9,23 +9,23 @@ from typing import Any, Literal
 
 from agents.debate_renewal.contracts import AgendaId
 from agents.debate_renewal.schemas import (
-    AgendaVerdict, AxisVerdict, Judge, OverallVerdict, Score, UserProfile, _Strict,
+    AgendaVerdict, AxisVerdict, Judge, OverallVerdict, Score, UserProfile, StrictModel,
 )
 
 
-class AgendaJudgement(_Strict):
+class AgendaJudgement(StrictModel):
     agenda_id: AgendaId
     winner: Literal["bull", "bear", "neutral"]
     reason: str
     score: Score
 
 
-class JudgeSingleOutput(_Strict):
+class JudgeSingleOutput(StrictModel):
     agenda_verdicts: list[AgendaJudgement]
     overall_verdict: OverallVerdict
 
 
-class AxisJudgement(_Strict):
+class AxisJudgement(StrictModel):
     agenda_id: AgendaId
     stronger: str  # 종목코드 또는 "tie"
     reason: str
@@ -35,7 +35,7 @@ class CompanyVerdict(OverallVerdict):
     ticker: str
 
 
-class JudgeCompareOutput(_Strict):
+class JudgeCompareOutput(StrictModel):
     axis_verdicts: list[AxisJudgement]
     company_verdicts: list[CompanyVerdict]
 
@@ -53,7 +53,7 @@ def to_compare(out: JudgeCompareOutput, profile: UserProfile) -> tuple[dict[Agen
     return axes, Judge(user_profile=profile, per_company_verdict=per)
 
 
-def strict_json_schema(model: type[_Strict]) -> dict[str, Any]:
+def strict_json_schema(model: type[StrictModel]) -> dict[str, Any]:
     """Solar(OpenAI 호환) json_schema strict용: 모든 객체의 필드를 required로, 기본값 표기는 뺀다.
 
     선택 필드는 원래 스키마의 anyOf null로 남는다. additionalProperties=false는 extra="forbid"에서 온다.
@@ -72,5 +72,5 @@ def strict_json_schema(model: type[_Strict]) -> dict[str, Any]:
     return fix(model.model_json_schema())
 
 
-def response_format(model: type[_Strict]) -> dict[str, Any]:
+def response_format(model: type[StrictModel]) -> dict[str, Any]:
     return {"type": "json_schema", "json_schema": {"name": model.__name__, "strict": True, "schema": strict_json_schema(model)}}

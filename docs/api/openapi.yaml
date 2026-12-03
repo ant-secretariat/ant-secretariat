@@ -153,7 +153,7 @@ tags:
     | 함수 | 역할 | 입력 | 출력 | 상태 |
     |---|---|---|---|---|
     | `precheck` | 사전 판정(관문2·3) | `PrecheckInput` | `PrecheckResult` | 신규 · MVP |
-    | `run_debate` | 토론 실행 함수 | `RunDebateInput` | `DebateResult` | 변경 · MVP |
+    | `run_debate` | 토론 실행 함수 | `RunDebateInput` | `DebateRun` | 변경 · MVP |
   externalDocs:
     description: 토론 에이전트 수정안
     url: https://app.notion.com/p/3ee1fad9262e80b3866be964d84e4631
@@ -1272,13 +1272,25 @@ x-internal-functions:
 - name: run_debate
   agent: 토론 에이전트
   summary: 토론 실행 함수
-  signature: 'async def run_debate(companies: list[CompanyContext], user_id: str, query: str, precheck: PrecheckResult, job_id:
-    str) -> DebateResult'
+  signature: 'async def run_debate(*, query: str, companies: list[CompanyMeta], precheck: PrecheckResult, fetch_evidence, trace_id: str,
+    data_as_of: str | None, profile: UserProfile | None = None, emit=None, llm_client=None, mentions=None) -> DebateRun'
   input: RunDebateInput
-  output: DebateResult
+  output: DebateRun
   status: changed
   release: mvp
-  note: 작업 큐 워커가 실행합니다. 단계마다 `job_events`를 기록합니다. 토론 job은 단일·비교 모두 `completed`로 끝나고 완료 시점의 `simulation_ready`를 저장합니다. 시뮬레이션은 별도 job입니다(ADR 0013).
+  note: '결과만 돌려주는 함수입니다. job 상태와 `job_events`는 건드리지 않고, 작업 큐 워커가 저장·상태 전환을 맡습니다(ADR 0012·0013).
+    워커가 주입하는 것: `emit(event, payload)`(→ `append_event`), `fetch_evidence(company, agenda_id, query, as_of)`(→ 도구 레지스트리
+    `get_agent_context(ticker, "debate", query, intent=agenda_id, as_of=as_of, data_status=종목별 값)`), `profile`(user_id로 조회한 투자 성향),
+    `companies[].data_tier`(관문1 data_status로 계산), 비교 모드면 `mentions`(질문의 `extract_company_mentions` 결과, 레지스트리 경유).
+    `llm_client`는 테스트용이라 워커는 넘기지 않습니다.
+    종목 수: `precheck.mode`가 single이면 1개, compare면 서로 다른 2개(사용자가 고른 순서). 다르면 `ValueError`.
+    기준일: 받은 `data_as_of`를 `fetch_evidence`의 `as_of`와 결과 `meta.data_as_of`에 같이 씁니다(#76 리뷰). null이면 최신 데이터입니다.
+    진행 이벤트 이름·payload는 `JobEvent`를 따릅니다. 비교 모드의 종목별 이벤트에는 `ticker`가 붙습니다.
+    실패(단일): 아젠다 하나라도 실패하면 나머지 호출을 취소하고 첫 실패를 원래 타입 그대로 올립니다(워커가 `error_code`로 기록).
+    실패(비교, #127): 종목 단위로 가둡니다. 한 종목의 근거 조회나 Bull·Bear가 실패하면 성공한 종목의 단일 결과(`mode=single`)로 바꾸고
+    `scope.selection_reason` 앞에 한 줄로 알립니다. 두 종목 모두 실패하거나 Judge가 실패하면 첫 실패를 올립니다.
+    검증: L1 → 근거 부족 루프(보완 검색 실패는 건너뜀) → 문제 노드만 1회 수정 → 그래도 실패한 Claim은 빼고 `removed_claim_ids`에 남깁니다(결과에 고지 칸 없음, #78).
+    토론 job은 단일·비교 모두 `completed`로 끝나고 완료 시점의 `simulation_ready`를 저장합니다. 비교 job은 항상 false입니다(ADR 0013).'
 - name: get_ontology_context
   agent: 관계 사전
   summary: 아젠다별 관계 컨텍스트 조회
@@ -3068,6 +3080,90 @@ components:
                   type: integer
         rebuttal_round:
           type: boolean
+    DebateRun:
+      type: object
+      description: run_debate의 반환값입니다. 워커는 `result`를 job 결과로 저장하고, 나머지는 로그·관측용으로 씁니다.
+      required:
+      - result
+      - l1
+      - usage
+      - repaired
+      - removed_claim_ids
+      properties:
+        result:
+          $ref: '#/components/schemas/DebateResult'
+        l1:
+          type: object
+          description: 마지막 L1 결과. `issues`가 비면 통과입니다
+          required:
+          - issues
+          properties:
+            issues:
+              type: array
+              items:
+                type: object
+                required:
+                - code
+                - path
+                properties:
+                  code:
+                    type: string
+                    enum:
+                    - duplicate_claim_id
+                    - no_evidence
+                    - unknown_evidence_id
+                    - unresolved_placeholder
+                    - bad_bull_claim_ref
+                    - forbidden_phrase
+                  path:
+                    type: string
+                    examples:
+                    - agendas[0].bull.claims[1].text
+                    - comparison.axes[0].per_company[005930].bear.bull_claim_ref
+                  detail:
+                    type: string
+                  claim_id:
+                    type:
+                    - string
+                    - 'null'
+        usage:
+          type: array
+          description: LLM 호출마다 하나. 워커가 Langfuse generation(`llm:{node}`)으로 기록합니다
+          items:
+            type: object
+            properties:
+              node:
+                type: string
+                enum:
+                - bull
+                - bear
+                - judge
+              agenda_id:
+                type:
+                - string
+                - 'null'
+              model:
+                type: string
+              prompt_tokens:
+                type:
+                - integer
+                - 'null'
+              completion_tokens:
+                type:
+                - integer
+                - 'null'
+              latency_ms:
+                type: integer
+              attempts:
+                type: integer
+        repaired:
+          type: boolean
+          description: 근거 부족 루프·1회 수정을 돌았는지
+        removed_claim_ids:
+          type: array
+          items:
+            type: string
+          description: 수정 뒤에도 L1을 통과하지 못해 결과에서 뺀 Claim. 워커는 로그로만 남깁니다(#78)
     DebateResult:
       type: object
       required:
@@ -4499,27 +4595,58 @@ components:
           description: EntityResolution.mentioned_in_query 값입니다. null이면 precheck가 공식 회사명·종목코드로 직접 확인합니다.
     RunDebateInput:
       type: object
+      description: run_debate의 키워드 인자 중 값으로 넘기는 것입니다. 함수로 주입하는 `fetch_evidence`·`emit`과 테스트용 `llm_client`는 signature·note 참고.
       required:
-      - companies
-      - user_id
       - query
+      - companies
       - precheck
-      - job_id
+      - trace_id
+      - data_as_of
       properties:
+        query:
+          type: string
+          description: 사용자 질문. 버튼 경로처럼 질문이 없으면 빈 문자열
         companies:
           type: array
           minItems: 1
           maxItems: 2
+          description: '`precheck.mode`가 single이면 1개, compare면 2개. 사용자가 고른 순서. 항목 모양은 `DebateResult.meta.companies`와 같습니다(CompanyMeta)'
           items:
-            $ref: '#/components/schemas/CompanyContext'
-        user_id:
-          type: string
-        query:
-          type: string
+            type: object
+            required:
+            - ticker
+            - company
+            - sector
+            - data_tier
+            properties:
+              ticker:
+                $ref: '#/components/schemas/TickerValue'
+              company:
+                type: string
+              sector:
+                type: string
+              data_tier:
+                $ref: '#/components/schemas/DataTier'
         precheck:
           $ref: '#/components/schemas/PrecheckResult'
-        job_id:
+        trace_id:
           type: string
+        data_as_of:
+          type:
+          - string
+          - 'null'
+          format: date
+          description: job을 만들 때 확정한 기준일(#128). null이면 최신 데이터
+        profile:
+          type:
+          - object
+          - 'null'
+          description: 사용자 성향(`risk_profile`·`investment_goal`). 없으면 성향 없이 판정합니다
+        mentions:
+          type:
+          - object
+          - 'null'
+          description: 비교 모드에서만 씁니다. 질문의 `extract_company_mentions` 결과(`{"mentions":[...]}`). 종목마다 상대 종목 표기를 지운 질문으로 검색합니다(#127 7번)
     GetOntologyContextInput:
       type: object
       required:

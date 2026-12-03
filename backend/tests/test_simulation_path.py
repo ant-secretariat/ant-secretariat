@@ -95,7 +95,7 @@ def test_worker_passes_macro_agenda_and_as_of(monkeypatch):
     assert seen["agenda_2"]["bull_arguments"] == "수출 개선" and seen["agenda_2"]["bear_arguments"] == "금리 부담"
 
     async def short_history(**kw):
-        return {"ticker": kw["ticker"], "error": "데이터 부족", "message": "이력 부족"}
+        return {"ticker": kw["ticker"], "error_code": "insufficient_history", "message": "이력 부족"}
 
     monkeypatch.setattr(simulation, "run_simulation", short_history)
     with pytest.raises(JobFailed) as exc:

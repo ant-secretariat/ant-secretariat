@@ -16,12 +16,13 @@ issue에 claim_id가 있으면 "근거 부족 루프"가 그 Claim만 골라 추
 """
 from __future__ import annotations
 
-import re
 from typing import Iterator, Literal, Optional
 
 from pydantic import BaseModel, Field
 
 from agents.debate_renewal.schemas import Claim, DebateResult
+# 금지 표현·자리표시 규칙은 인사이트보드·트렌드 리포트와 공용(구현 계획 R7). FORBIDDEN_PATTERNS는 다시 내보낸다
+from verification.text_rules import FORBIDDEN_PATTERNS, PLACEHOLDER, find_forbidden  # noqa: F401
 
 IssueCode = Literal[
     "duplicate_claim_id",
@@ -31,36 +32,6 @@ IssueCode = Literal[
     "bad_bull_claim_ref",
     "forbidden_phrase",
 ]
-
-# 금지 표현 — 공백을 지운 문장에 정규식으로 찾는다.
-# 명령형·권유형 어미까지 포함해 좁혔다. "비중을 늘리며 순매수 중", "매수 추천을 유지했다" 같은
-# 사실 서술은 걸리지 않아야 한다(태은 #27 리뷰). 목록은 테스트의 차단/통과 문장으로 고정한다.
-_ADVICE_END = r"(하세요|하십시오|하라|해라|하는것이좋|하는게좋|할것을권|하길권|를권|을권|를추천드|를추천합|추천드립|적기)"
-FORBIDDEN_PATTERNS: tuple[re.Pattern[str], ...] = tuple(re.compile(p) for p in (
-    rf"(매수|매도){_ADVICE_END}",                                   # 매수하세요·매수를 추천드립니다·매수 적기
-    r"(적극|강력)(매수|매도)",                                       # 적극 매수
-    r"(을|를|^)(사|팔|담)(세요|십시오|라$|라[.!,]|는것이좋|는게좋|아야합니다|야합니다)",  # 삼성전자를 사라·사는 게 좋습니다
-    r"(담아두세요|담으세요|사야합니다|팔아야합니다|사두세요|팔아두세요)",
-    r"(종목|주식)(을|를)추천",
-    r"비중을(늘리|줄이|확대하|축소하)(세요|십시오|는것이좋|는게좋|길권)",
-    r"비중(확대|축소)를권",
-    r"더(좋은|나은|유망한|매력적인)(종목|투자처|투자|선택)",            # 비교 추천 (ADR 0007)
-    r"(사야|팔아야|담아야)할종목",
-    r"(투자에|투자하기에?)?(적합한|부적합한)종목",
-    r"(적합|부적합)합니다",
-))
-
-_PLACEHOLDER = re.compile(r"\{\{.*?\}\}")  # 잔여물을 넓게 잡는다: {{ PER(TTM) }}, {{opm%}}, {{}}
-
-
-def find_forbidden(text: str) -> Optional[str]:
-    squeezed = "".join(text.split())
-    for pat in FORBIDDEN_PATTERNS:
-        m = pat.search(squeezed)
-        if m:
-            return m.group(0)
-    return None
-
 
 class Issue(BaseModel):
     code: IssueCode
@@ -153,7 +124,7 @@ def check_l1(result: DebateResult) -> L1Report:
             issues.append(Issue(code="bad_bull_claim_ref", path=f"{base}.bear.bull_claim_ref", detail=ref, claim_id=first))
 
     for path, text, cid in _texts(result):
-        for m in _PLACEHOLDER.finditer(text):
+        for m in PLACEHOLDER.finditer(text):
             issues.append(Issue(code="unresolved_placeholder", path=path, detail=m.group(0), claim_id=cid))
         hit = find_forbidden(text)
         if hit:

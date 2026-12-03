@@ -536,7 +536,6 @@ def test_consensus_recent_counts_old_opinions_like_consensus():
     assert _consensus_recent(records, "2026-11-10", 180) == {"brokers": 3, "recent": 2, "oldest": "2026-07-01"}
 
 
-
 def test_run_parallel_overlaps_keeps_order_and_raises():
     # 묶음 안 조회를 동시에 돌리되 결과 순서는 그대로, 예외는 순차 때처럼 올라간다 (#71 R12, #73)
     import threading
@@ -674,6 +673,26 @@ def test_derived_basis_matches_exact_field_names_only():
              "basis": "per는 그날 값. per_percentile_3y는 과거 3년 중 위치(%)"}
     block = _derived_block("005930", "valuation", "valuation", {"valuation": group})
     assert block["basis"] == "per_percentile_3y는 과거 3년 중 위치(%)"
+
+
+def test_contract_agenda_table_matches_code():
+    # 계약서 GetAgentContextOutput의 아젠다별 지표·블록 표가 코드(AGENDA_METRICS·AGENDA_BLOCKS)와 같아야 한다(#84 Q5)
+    import re
+    from pathlib import Path
+
+    import yaml
+
+    from processing.functions.get_agent_context import AGENDA_BLOCKS, AGENDA_METRICS
+
+    spec = yaml.safe_load((Path(__file__).resolve().parents[3] / "docs/api/openapi.yaml").read_text(encoding="utf-8"))
+    text = spec["components"]["schemas"]["GetAgentContextOutput"]["description"]
+    rows = {}
+    for line in text.splitlines():
+        cells = [c.strip() for c in line.strip().strip("|").split("|")]
+        if len(cells) == 3 and re.fullmatch(r"`[a-z_]+`", cells[0]) and cells[0].strip("`") in AGENDA_BLOCKS:
+            names = lambda cell: re.findall(r"`([a-z0-9_]+)`", cell.split("(")[0] if "주주환원" in cell else cell)  # noqa: E731
+            rows[cells[0].strip("`")] = (names(cells[1]), names(cells[2]))
+    assert rows == {intent: (AGENDA_METRICS[intent], AGENDA_BLOCKS[intent]) for intent in AGENDA_BLOCKS}
 
 
 # ---- 시뮬레이션 묶음: 지수 3년과 파라미터 기준일 (#84, 데이터 에이전트 기획서 4절) ----

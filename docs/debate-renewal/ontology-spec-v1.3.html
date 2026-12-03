@@ -125,17 +125,18 @@ hr{border:none;border-top:1px solid var(--border);margin:36px 0}
 <div class="wrap">
 
 <header style="border-bottom:1px solid var(--border);padding-bottom:26px;margin-bottom:28px;">
-  <div class="eyebrow">ant-secretariat · ontology product spec · v1.2</div>
+  <div class="eyebrow">ant-secretariat · ontology product spec · v1.3</div>
   <h1 class="title">개미비서단 온톨로지<br>프로덕트 기획서</h1>
   <p class="lede">에이전트가 지식을 검색하는 것이 아니라, 지도를 따라 추론하게 만드는 의미 계층 설계. 투자 도메인 특화 지식 그래프.</p>
   <dl class="meta-grid">
     <div class="meta-cell"><dt>담당자</dt><dd>이유민</dd></div>
-    <div class="meta-cell"><dt>버전</dt><dd>v1.2</dd></div>
-    <div class="meta-cell"><dt>작성일</dt><dd>2026-10-21</dd></div>
+    <div class="meta-cell"><dt>버전</dt><dd>v1.3</dd></div>
+    <div class="meta-cell"><dt>작성일</dt><dd>2026-10-21 (v1.3 2026-12-03)</dd></div>
     <div class="meta-cell"><dt>상태</dt><dd>✅ 1차 기획 확정 + 멀티에이전트 설계 반영</dd></div>
     <div class="meta-cell"><dt>연계</dt><dd>Agent F 기획서 v3.0 · 멀티에이전트 설계 최종본(10/14)</dd></div>
     <div class="meta-cell"><dt>구현 담당</dt><dd>태은 (저장소·탐색)</dd></div>
   </dl>
+  <div class="note"><strong>v1.2 → v1.3 변경</strong> — 경쟁사 표현 방식 확정(#142, Q3 종결). 별도 <code>COMPETITOR</code> 노드를 없애고 종목 노드끼리 <code>COMPETES_WITH</code>로 잇는다. 종목 노드에 KRX KIND 업종·주요제품을 더하고, 경쟁 관계에는 겹침 정도(3단계)·겹치는 제품·근거·출처·검수 여부·자동 점수를 두고, 기각한 쌍은 <code>status: rejected</code>로 남긴다. 해외 경쟁사는 MVP에서 넣지 않는다.</div>
   <div class="note"><strong>v1.1 → v1.2 변경</strong> — ① 저장소를 Phase A부터 Supabase <code>ontology_nodes</code>·<code>ontology_edges</code> 원본 + 서버 시작 시 메모리 로드로 변경 · ② 레지스트리 도구로 노출, 기능 플래그 이름·단계 정리 · ③ <code>SENSITIVE_TO</code> weight에 <code>source</code>·추정 기간·기준일 기록, 실제 계수 전까지 placeholder로 두고 플래그 꺼둠 · ④ ISSUE 노드에 근거 청크 ID·유효 기간 필수, 자동화 역할 분담 확정 · ⑤ <code>get_reasoning_path</code>의 <code>stance</code> 인자 제거 · ⑥ Judge의 성향별 채점 가중 삭제 — 성향은 <code>points_to_check</code>·<code>caution</code>에만 · ⑦ Neo4j 전환 조건을 팀 합의안으로 정렬 · ⑧ 로드맵 날짜 제거(팀 협의 후 재확정)</div>
 </header>
 
@@ -207,19 +208,19 @@ hr{border:none;border-top:1px solid var(--border);margin:36px 0}
 <!-- 03 -->
 <section id="s3">
   <div class="sec-head"><span class="sec-num">03</span><h2 class="sec-title">노드 설계</h2></div>
-  <p class="sec-sub">5가지 노드 타입. 노드에는 잘 바뀌지 않는 속성만 저장함.</p>
+  <p class="sec-sub">4가지 노드 타입(v1.3에서 COMPETITOR를 없애고 종목 간 관계로 바꿈). 노드에는 잘 바뀌지 않는 속성만 저장함.</p>
   <div class="node-grid">
-    <div class="node-card"><div class="node-type" style="color:var(--blue-light);">COMPANY</div><div class="node-name">종목 노드</div><div class="node-props"><span class="prop-tag">ticker</span><span class="prop-tag">name</span><span class="prop-tag">sector_id</span><span class="prop-tag">tier</span></div></div>
+    <div class="node-card"><div class="node-type" style="color:var(--blue-light);">COMPANY</div><div class="node-name">종목 노드</div><div class="node-props"><span class="prop-tag">ticker</span><span class="prop-tag">name</span><span class="prop-tag">sector_id</span><span class="prop-tag">tier</span><span class="prop-tag">kind_industry</span><span class="prop-tag">main_products</span></div></div>
     <div class="node-card"><div class="node-type" style="color:var(--teal);">SECTOR</div><div class="node-name">섹터 노드</div><div class="node-props"><span class="prop-tag">sector_id</span><span class="prop-tag">name</span><span class="prop-tag">cycle_type</span><span class="prop-tag">rate_sensitivity</span><span class="prop-tag">fx_sensitivity</span></div></div>
     <div class="node-card"><div class="node-type" style="color:var(--amber);">MACRO</div><div class="node-name">매크로 지표 노드</div><div class="node-props"><span class="prop-tag">indicator_id</span><span class="prop-tag">name</span><span class="prop-tag">category</span><span class="prop-tag">unit</span><span class="prop-tag">source</span></div></div>
     <div class="node-card"><div class="node-type" style="color:var(--purple);">ISSUE</div><div class="node-name">이슈 노드</div><div class="node-props"><span class="prop-tag">issue_id</span><span class="prop-tag">name</span><span class="prop-tag">polarity</span><span class="prop-tag">agenda_ids</span><span class="prop-tag">evidence_chunk_ids</span><span class="prop-tag">valid_from</span><span class="prop-tag">valid_to</span><span class="prop-tag">origin</span></div></div>
-    <div class="node-card"><div class="node-type" style="color:var(--green);">COMPETITOR</div><div class="node-name">경쟁사 노드</div><div class="node-props"><span class="prop-tag">ticker</span><span class="prop-tag">name</span><span class="prop-tag">country</span><span class="prop-tag">market</span><span class="prop-tag">overlap_products</span></div></div>
   </div>
   <h3 class="sub">노드 속성 상세</h3>
   <div class="tbl"><table>
     <thead><tr><th>노드</th><th>속성</th><th>값 예시</th><th>출처</th></tr></thead>
     <tbody>
       <tr><td>COMPANY</td><td><code>tier</code></td><td>T1 / T0 / T2</td><td>데이터 에이전트 (<code>resolve_company</code>)</td></tr>
+      <tr><td>COMPANY</td><td><code>kind_industry</code> · <code>main_products</code></td><td>반도체 제조업 / 메모리 반도체 …</td><td>KRX KIND 상장법인목록 (전 종목). 경쟁 관계 후보를 뽑는 재료(v1.3)</td></tr>
       <tr><td>COMPANY</td><td colspan="3">PER·PBR·ROE·부채비율처럼 매일 바뀌는 지표는 저장하지 않음 → 주입 시점에 <code>get_metric(ticker, metric_id, as_of)</code>로 조회하고 기준일을 함께 표기</td></tr>
       <tr><td>SECTOR</td><td><code>rate_sensitivity</code> · <code>fx_sensitivity</code></td><td>high / medium / low</td><td>섹터 회귀 계수 기반 등급 (계수 확정 전 placeholder)</td></tr>
       <tr><td>SECTOR</td><td><code>cycle_type</code></td><td>cyclical / defensive / growth</td><td>도메인 분류 (유민)</td></tr>
@@ -239,7 +240,7 @@ hr{border:none;border-top:1px solid var(--border);margin:36px 0}
   <div class="edge-row"><span class="edge-from">SECTOR / COMPANY</span><span class="edge-arrow">──</span><span class="edge-rel">SENSITIVE_TO</span><span class="edge-arrow">──▶</span><span class="edge-to">MACRO</span><span class="edge-w">weight −1.0~+1.0 · source · window · as_of</span><div class="edge-use">상관 기반 민감도(일별 수익률과 코스피·환율·국채금리의 단순회귀 표준화 계수). 인과로 표현하지 않음. 실제 계수 전까지 <code>source="placeholder"</code>.</div></div>
   <div class="edge-row"><span class="edge-from">ISSUE</span><span class="edge-arrow">──</span><span class="edge-rel">BENEFITS</span><span class="edge-arrow">──▶</span><span class="edge-to">COMPANY / SECTOR</span><span class="edge-w">strength low·mid·high</span><div class="edge-use">이슈 발생 시 수혜 종목·섹터.</div></div>
   <div class="edge-row"><span class="edge-from">ISSUE</span><span class="edge-arrow">──</span><span class="edge-rel">HURTS</span><span class="edge-arrow">──▶</span><span class="edge-to">COMPANY / SECTOR</span><span class="edge-w">strength low·mid·high</span><div class="edge-use">이슈 발생 시 타격 종목·섹터.</div></div>
-  <div class="edge-row"><span class="edge-from">COMPANY</span><span class="edge-arrow">──</span><span class="edge-rel">COMPETES_WITH</span><span class="edge-arrow">──▶</span><span class="edge-to">COMPETITOR</span><span class="edge-w">양방향 · overlap 0~1</span><div class="edge-use">경쟁 관계. 직접 경쟁(1.0) ~ 간접 경쟁(0.3).</div></div>
+  <div class="edge-row"><span class="edge-from">COMPANY</span><span class="edge-arrow">──</span><span class="edge-rel">COMPETES_WITH</span><span class="edge-arrow">──▶</span><span class="edge-to">COMPANY</span><span class="edge-w">양방향 · overlap 높음·중간·낮음</span><div class="edge-use">경쟁 관계(v1.3). 종목코드가 작은 쪽 → 큰 쪽 한 방향으로 저장하고 조회할 때 양쪽으로 본다. 속성: <code>overlap</code>(3단계), <code>overlap_products</code>, <code>evidence_ids</code>(시드 엣지 공통 근거 필드), <code>source</code>(human·data), <code>reviewed</code>, <code>product_similarity</code>(자동 후보 점수, 0–1. 사람·자동 판정 모두 싣고 노출·판정에는 쓰지 않음), <code>status</code>. 검수에서 <code>reject</code>로 판정한 쌍은 지우지 않고 <code>status: rejected</code>로 남긴다(SENSITIVE_TO 기각과 같은 방식). 지금은 T1끼리만 잇고, 노출은 사람이 확인한 관계만(노출 기준 ADR 전, ADR 0008).</div></div>
   <div class="edge-row"><span class="edge-from">MACRO</span><span class="edge-arrow">──</span><span class="edge-rel">IMPACTS</span><span class="edge-arrow">──▶</span><span class="edge-to">MACRO</span><span class="edge-w">direction</span><div class="edge-use">매크로 지표 간 관계. 예: 기준금리 → 원/달러 환율.</div></div>
   <div class="edge-row"><span class="edge-from">COMPANY</span><span class="edge-arrow">──</span><span class="edge-rel">EXPOSED_TO</span><span class="edge-arrow">──▶</span><span class="edge-to">ISSUE</span><span class="edge-w">exposure 0~1</span><div class="edge-use">종목이 특정 이슈에 노출된 정도.</div></div>
 
@@ -252,7 +253,7 @@ hr{border:none;border-top:1px solid var(--border);margin:36px 0}
       <tr><td><code>005930</code></td><td>SENSITIVE_TO</td><td><code>usd_krw</code></td><td>weight +0.42 · source regression · window·as_of 기록</td></tr>
       <tr><td><code>hbm_growth</code></td><td>BENEFITS</td><td><code>005930</code></td><td>strength high</td></tr>
       <tr><td><code>china_regulation</code></td><td>HURTS</td><td><code>005930</code></td><td>strength mid</td></tr>
-      <tr><td><code>005930</code></td><td>COMPETES_WITH</td><td><code>000660</code></td><td>overlap 0.8</td></tr>
+      <tr><td><code>005930</code></td><td>COMPETES_WITH</td><td><code>000660</code></td><td>overlap 높음 · overlap_products D램·낸드·HBM · reviewed</td></tr>
       <tr><td><code>bok_rate</code></td><td>IMPACTS</td><td><code>usd_krw</code></td><td>direction positive</td></tr>
     </tbody>
   </table></div>
@@ -369,7 +370,6 @@ hr{border:none;border-top:1px solid var(--border);margin:36px 0}
   <div class="sec-head"><span class="sec-num">09</span><h2 class="sec-title">미결 사항</h2></div>
   <div class="oi"><span class="oi-num">Q1</span><div><div class="oi-title">weight 추정 기간 확정 → placeholder 교체</div><div class="oi-meta">일별 3변수(코스피·환율·국채금리) 단순회귀 표준화 계수로 확정, 추정 기간 미정. 교체 시 window·as_of를 엣지에 기록 · 수경</div></div></div>
   <div class="oi"><span class="oi-num">Q2</span><div><div class="oi-title">플래그 on 판단 기준값</div><div class="oi-meta">켬/끔 비교에서 루브릭 점수 몇 점 이상 개선, 지연·토큰 증가 몇 % 이내면 켤지 · 유민</div></div></div>
-  <div class="oi"><span class="oi-num">Q3</span><div><div class="oi-title">COMPETITOR 노드를 COMPANY로 합칠지</div><div class="oi-meta">국내 상장 경쟁사는 이미 COMPANY 노드라 중복됨. 해외 경쟁사만 <code>listed=false</code> COMPANY로 두고 COMPETES_WITH를 COMPANY 간 엣지로 단순화하는 안 제안 · 유민 제안, 태은 검토</div></div></div>
   <div class="oi"><span class="oi-num">Q4</span><div><div class="oi-title">레지스트리 <code>ToolSpec</code>에 플래그 상태를 포함할지</div><div class="oi-meta">꺼진 도구를 레지스트리가 거절할지, 호출 측이 확인할지 · 태은</div></div></div>
   <h3 class="sub">종결</h3>
   <div class="tbl"><table>
@@ -378,10 +378,11 @@ hr{border:none;border-top:1px solid var(--border);margin:36px 0}
       <tr><td>대상 종목</td><td>T1 전체 (시총 상위 100)</td></tr>
       <tr><td>호출 시점</td><td>토론 job에서 아젠다별 1회, 캐시 공유, 입장별 필터링 없음</td></tr>
       <tr><td>구현체</td><td>Supabase 원본 + 메모리 로드, Phase B networkx, Neo4j 조건부</td></tr>
+      <tr><td>Q3 경쟁사 표현 (v1.3)</td><td>COMPETITOR 노드 없이 종목 노드 + <code>COMPETES_WITH</code>. 자동 후보(KIND 업종·주요제품 유사도) → T1만 사람 검수(<code>ontology/seed/competitor_review.csv</code>) → 시드 반영. 해외 경쟁사는 MVP 제외, 필요해지면 종목 노드에 외부 표시(이름·국가만). T1 밖 노드는 전 종목 확장 때 (#142)</td></tr>
       <tr><td>ISSUE 시드·자동화</td><td>Phase A 수동 20~30개(근거 청크·유효 기간 필수), 자동화 역할 분담 확정 (08)</td></tr>
     </tbody>
   </table></div>
 </section>
 
-<p style="margin-top:48px;color:var(--gray);font-size:12px;font-family:var(--mono);">개미비서단 온톨로지 프로덕트 기획서 · v1.2 · 2026-10-21 · 이유민 · 멀티에이전트 설계 최종본(10/14) 반영</p>
+<p style="margin-top:48px;color:var(--gray);font-size:12px;font-family:var(--mono);">개미비서단 온톨로지 프로덕트 기획서 · v1.3 · 2026-12-03 (v1.2 2026-10-21) · 이유민 · 멀티에이전트 설계 최종본(10/14) 반영</p>
 </div>

@@ -1,128 +1,71 @@
-"""트렌드 리포트 에이전트(Agent D) 서비스 진입점.
+"""트렌드 리포트 에이전트(Agent D) 진입점.
 
-`run_trend_report()`가 주 경로다: Agent B 컨텍스트를 조회해 카드형 JSON
-(`TrendReportResult`)을 만들고, 다른 에이전트/오케스트레이터가 그대로 소비할 수
-있게 한다. `run()`은 Pinecone report_chunks만으로 만드는 레거시 마크다운
-브리핑 경로로, `data_agent_client.py` 없이 `pinecone_retriever.py`만 사용한다.
+① get_agent_context(trend_report) + get_disclosure_data를 도구 레지스트리로 조회 (as_of가 모든 조회의 상한)
+② select_evidence  ③ compute_target_price_trend  ④ generate_cards (LLM 1회)
+검증·보완(⑤⑥)과 봉투(⑦)는 PR-10에서 붙인다.
 """
 from __future__ import annotations
 
-import json
-from pathlib import Path
+import asyncio
+import logging
 
-from agents.trend_report.config import (
-    DEFAULT_TICKERS,
-    OUTPUT_DIR,
-    SEARCH_QUERY,
-    SUPPORTED_COMPANIES,
-    today_kst,
-)
-from agents.trend_report.data_agent_client import DataAgentClient
+from agents.trend_report.config import SEARCH_QUERY
+from agents.trend_report.evidence import select_evidence
 from agents.trend_report.report_generator import ReportGenerator
 from agents.trend_report.schemas import TrendReportRequest, TrendReportResult
+from agents.trend_report.target_price import compute_target_price_trend
+from core.errors import UpstreamUnavailableError
+from crawling.config.clock import today_kst
+from tools.registry import invoke
+
+logger = logging.getLogger(__name__)
 
 
 class TrendReportAgent:
-    def __init__(
-        self,
-        data_client: DataAgentClient | None = None,
-        generator: ReportGenerator | None = None,
-    ) -> None:
-        self.data_client = data_client
-        self.retriever = None
-        self.generator = generator or ReportGenerator()
+    def __init__(self, generator: ReportGenerator | None = None) -> None:
+        self.generator = generator
 
-    def run(self) -> Path:
-        from agents.trend_report.pinecone_retriever import ReportRetriever
-
-        as_of_date = today_kst()
-        retriever = self.retriever or ReportRetriever()
-        evidence = [
-            retriever.retrieve(company, as_of_date)
-            for company in [SUPPORTED_COMPANIES[ticker] for ticker in DEFAULT_TICKERS]
-        ]
-        report = self.generator.generate(evidence)
-
-        OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
-        output_path = OUTPUT_DIR / f"daily_briefing_{as_of_date.isoformat()}.md"
-        output_path.write_text(report, encoding="utf-8")
-        return output_path
-
-    def run_trend_report(self, request: TrendReportRequest) -> TrendReportResult:
-        client = self.data_client or DataAgentClient()
-        as_of_date = request.as_of_date or today_kst().isoformat()
+    async def run_trend_report(self, request: TrendReportRequest) -> TrendReportResult:
+        as_of = request.as_of_date or today_kst().isoformat()
         query = request.query or f"{request.company} {request.sector} {SEARCH_QUERY}"
+        context, disclosures, failed = await fetch_context(request, query, as_of)
 
-        context = client.build_trend_context(
-            ticker=request.ticker,
-            query=query,
-            date_from=request.date_from,
-            date_to=request.date_to,
-        )
-        evidence = self._build_evidence(context)
-        cards = self.generator.generate_cards(request, context)
-        self._patch_target_price_summary(cards, context)
+        target_trend = compute_target_price_trend(context.get("target_prices") or {})
+        evidence = select_evidence(context, disclosures, target_trend)
+        if not evidence and failed:  # 근거 0개가 조회 실패 때문이면 "데이터 없음"이 아니라 503
+            raise UpstreamUnavailableError("트렌드 리포트 데이터를 불러오지 못했어요. 잠시 후 다시 시도해 주세요.")
+        generator = self.generator or ReportGenerator()
+        cards = await asyncio.to_thread(generator.generate_cards, request, evidence, target_trend)
+        # 목표주가 숫자·방향은 코드 값만 쓰고, LLM에서는 comment만 받는다
+        cards["target_price_trend"] = {**target_trend, "comment": (cards.get("target_price_trend") or {}).get("comment")}
 
+        counts = {kind: sum(e["document_type"] == kind for e in evidence) for kind in ("report", "news", "disclosure")}
         return TrendReportResult(
             ticker=request.ticker,
             company=request.company,
-            as_of_date=as_of_date,
+            as_of_date=as_of,
             cards=cards,
             evidence=evidence,
-            data_status=self._build_data_status(context),
-            raw_context=context,
+            data_status={"data_tier": context.get("data_tier"), "evidence_counts": counts,
+                         "consensus_brokers": target_trend["broker_count"]},
         )
 
-    def save_json(self, result: TrendReportResult) -> Path:
-        OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
-        output_path = OUTPUT_DIR / f"trend_report_{result.ticker}_{result.as_of_date}.json"
-        output_path.write_text(
-            json.dumps(result.to_dict(), ensure_ascii=False, indent=2),
-            encoding="utf-8",
-        )
-        return output_path
 
-    @staticmethod
-    def _build_evidence(context: dict) -> list[dict]:
-        evidence: list[dict] = []
-        source_no = 0
-        for key in ("report_documents", "news_documents", "macro_documents"):
-            for item in context.get(key, {}).get("results", []):
-                source_no += 1
-                evidence.append({
-                    "evidence_id": f"S{source_no}",
-                    "chunk_id": item.get("chunk_id", ""),
-                    "report_id": item.get("report_id", ""),
-                    "ticker": item.get("ticker", ""),
-                    "company": item.get("company", ""),
-                    "document_type": item.get("document_type", ""),
-                    "report_type": item.get("report_type"),
-                    "title": item.get("title", ""),
-                    "source": item.get("source", ""),
-                    "author_org": item.get("author_org", ""),
-                    "date": item.get("date", ""),
-                    "page_start": item.get("page_start"),
-                    "page_end": item.get("page_end"),
-                    "score": item.get("score", 0.0),
-                    "url": item.get("url", ""),
-                    "content_preview": item.get("content", "")[:240],
-                })
-        return evidence
-
-    @staticmethod
-    def _build_data_status(context: dict) -> dict:
-        return {
-            "report_chunks": len(context.get("report_documents", {}).get("results", [])),
-            "news_chunks": len(context.get("news_documents", {}).get("results", [])),
-            "macro_summary_chunks": len(context.get("macro_documents", {}).get("results", [])),
-            "report_metadata_count": context.get("report_metadata", {}).get("count", 0),
-            "target_price_count": context.get("target_prices", {}).get("summary", {}).get("count", 0),
-        }
-
-    @staticmethod
-    def _patch_target_price_summary(cards: dict, context: dict) -> None:
-        target_summary = context.get("target_prices", {}).get("summary", {})
-        target_card = cards.setdefault("target_price_trend", {})
-        for key in ("avg_target_price", "min_target_price", "max_target_price"):
-            if target_card.get(key) in (None, ""):
-                target_card[key] = target_summary.get(key)
+async def fetch_context(request: TrendReportRequest, query: str, as_of: str) -> tuple[dict, list[dict], list[str]]:
+    """(묶음, 공시 목록, 실패한 조회 이름). 일부 조회 실패는 그 근거만 빠지고 로그에 남는다."""
+    context, disclosure = await asyncio.gather(
+        invoke("get_agent_context", {"ticker": request.ticker, "agent_type": "trend_report", "query": query,
+                                     "intent": request.intent, "as_of": as_of}, caller="trend_report"),
+        invoke("get_disclosure_data", {"ticker": request.ticker, "date_from": request.date_from,
+                                       "date_to": request.date_to, "as_of": as_of}, caller="trend_report"),
+    )
+    if context.data is None:
+        raise UpstreamUnavailableError("트렌드 리포트 데이터를 불러오지 못했어요. 잠시 후 다시 시도해 주세요.")
+    # 실패 칸 표시(partial)는 PR-10 봉투에서 붙인다
+    parts = {key: context.data.get(key) or {} for key in
+             ("target_prices", "price_data", "macro_data", "report_documents", "news_documents")}
+    parts["disclosures"] = disclosure.data or {"error": disclosure.error}
+    failed = [key for key, part in parts.items() if part.get("error") or part.get("reason") == "search_unavailable"]
+    if failed:
+        logger.warning("트렌드 리포트 조회 일부 실패: %s %s", request.ticker, failed)
+    return context.data, parts["disclosures"].get("disclosures") or [], failed

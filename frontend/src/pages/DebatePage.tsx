@@ -19,7 +19,7 @@ import {
   TopBar,
 } from "../components/ui";
 import { profiles, sectorLabel } from "../data/onboarding";
-import { AGENDA_TITLES, debateStep, eventsToChat, isOutOfScope, resultToChat, stepBanner, stepHeadline } from "../lib/debate";
+import { debateStep, eventsToChat, isOutOfScope, resultToChat, stepBanner, stepHeadline } from "../lib/debate";
 import { useJobEvents } from "../lib/useJobEvents";
 import { useAppStore } from "../store/appStore";
 import type { Company, DebateJob, JobEvent, Reason, SimulationResult } from "../types";
@@ -88,7 +88,7 @@ function StartView() {
   if (rejected) {
     const action = rejected.next_action;
     const alternatives = (action?.payload?.alternatives ?? []) as Array<{ ticker: string; company: string }>;
-    const topicIds = (action?.payload?.topics ?? []) as string[];
+    const topics = (action?.payload?.topics ?? []) as Array<{ id: string; title: string }>;
     return (
       <div className="screen">
         <TopBar title="찬반 토론" back={() => setRejected(undefined)} />
@@ -114,17 +114,17 @@ function StartView() {
             </div>
           </>
         ) : null}
-        {topicIds.length && activeCompany ? (
+        {topics.length && activeCompany ? (
           <>
             <p className="lead">아래 주제는 함께 살펴볼 수 있어요.</p>
             <div className="options" role="radiogroup" aria-label="살펴볼 수 있는 주제">
-              {topicIds.map((t) => (
+              {topics.map((t) => (
                 <OptionCard
-                  key={t}
+                  key={t.id}
                   selected={false}
-                  onClick={() => run(activeCompany.company, `${activeCompany.company} ${AGENDA_TITLES[t] ?? t}`)}
+                  onClick={() => run(activeCompany.company, `${activeCompany.company} ${t.title}`)}
                 >
-                  {AGENDA_TITLES[t] ?? t}
+                  {t.title}
                 </OptionCard>
               ))}
             </div>

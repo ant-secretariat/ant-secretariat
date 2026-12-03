@@ -19,24 +19,14 @@ export function debateStep(events: JobEvent[]) {
   }, 0);
 }
 
-// 서버 AgendaId → 화면 이름 (precheck/engine.py AGENDA_TITLES와 같은 값)
-export const AGENDA_TITLES: Record<string, string> = {
-  valuation: "실적 및 밸류에이션",
-  macro: "산업 및 매크로 환경",
-  risk: "리스크 요인",
-  growth: "성장 동력",
-  shareholder_return: "주주환원",
-  flow: "수급·투자자 동향",
-};
-
-/** 진행 중: claim_completed 이벤트를 아젠다별 대화로 모은다. */
+/** 진행 중: claim_completed 이벤트를 아젠다별 대화로 모은다. 아젠다 이름은 서버가 보낸 agenda_title. */
 export function eventsToChat(events: JobEvent[]): ChatAgenda[] {
   const byId = new Map<string, ChatAgenda>();
   for (const e of events) {
     if (e.type !== "claim_completed") continue;
     const id = String(e.payload.agenda_id);
     const role = e.payload.role === "bear" ? "bear" : "bull";
-    const agenda = byId.get(id) ?? { id, title: AGENDA_TITLES[id] ?? id, bull: { arguments: [] }, bear: { arguments: [] } };
+    const agenda = byId.get(id) ?? { id, title: String(e.payload.agenda_title ?? id), bull: { arguments: [] }, bear: { arguments: [] } };
     agenda[role]!.arguments!.push({ content: (e.payload.claim as Claim).text });
     byId.set(id, agenda);
   }

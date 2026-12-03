@@ -1,7 +1,13 @@
 """Debate/Simulation 작업 상태 및 결과 조회 API. 없는 job은 job_store.get_job이 NotFoundError(404)로 알린다."""
 from __future__ import annotations
 
-from fastapi import APIRouter, Query
+import asyncio
+import json
+import time
+from typing import Optional
+
+from fastapi import APIRouter, Header, Query
+from fastapi.responses import StreamingResponse
 
 from functions import job_store
 
@@ -57,3 +63,34 @@ def read_simulation_result(job_id: str) -> dict:
 @router.get("/users/{user_id}/jobs")
 def read_user_jobs(user_id: str, limit: int = Query(default=50, ge=1, le=100)) -> dict:
     return {"jobs": [job_view(row) for row in job_store.list_user_jobs(user_id, limit)]}
+
+
+POLL_SECONDS = 1.0   # job_events 조회 간격 (ADR 0009, pg_notify 안 씀)
+PING_SECONDS = 15.0  # 프록시가 유휴 연결을 끊지 않게
+TERMINAL_EVENTS = {"completed", "failed"}
+
+
+async def event_stream(job_id: str, after_seq: int, *, poll: float = POLL_SECONDS, ping: float = PING_SECONDS):
+    """after_seq 다음 이벤트부터 보내고 종료 이벤트 뒤 닫는다. 워커가 죽어도 복구 루틴이 failed를 남겨 끝난다."""
+    last_sent = time.monotonic()
+    while True:
+        events = await asyncio.to_thread(job_store.list_events, job_id, after_seq)
+        for event in events:
+            after_seq = event["seq"]
+            yield f"id: {event['seq']}\nevent: {event['type']}\ndata: {json.dumps(event, ensure_ascii=False)}\n\n"
+            if event["type"] in TERMINAL_EVENTS:
+                return
+        if events:
+            last_sent = time.monotonic()
+        elif time.monotonic() - last_sent >= ping:
+            yield ": ping\n\n"
+            last_sent = time.monotonic()
+        await asyncio.sleep(poll)
+
+
+# shortcut: 본인 job 확인은 세션(PR-6) 뒤에 붙인다
+@router.get("/jobs/{job_id}/events")
+def stream_job_events(job_id: str, last_event_id: Optional[int] = Header(default=None, alias="Last-Event-ID")):
+    job_store.get_job(job_id)  # 없는 job은 스트림을 열기 전에 404
+    return StreamingResponse(event_stream(job_id, last_event_id or 0), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})

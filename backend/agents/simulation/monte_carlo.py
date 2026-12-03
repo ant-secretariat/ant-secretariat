@@ -1,7 +1,7 @@
 """시뮬레이션 엔진: GJR-GARCH + FHS 경로 생성과 시나리오(what-if) (시뮬레이션 기획서 2절, LSTM 대체).
 
 1. 파라미터: 기준일(as_of) 이전(당일 포함) 가장 최근 sim_params. 데이터 파이프라인이 매달 적합해 쌓는다.
-   상태가 ok가 아니면(수렴 실패·이력 부족·오류) 시뮬레이션하지 않는다(InsufficientHistoryError).
+   데이터는 도구 레지스트리(get_simulation_params·get_price_data)로 읽는다. 상태가 ok가 아니면 아래 단순 기준선으로 대체한다.
 2. 출발점 갱신: 적합일 다음 거래일부터 기준일까지의 실제 수익률로 분산을 하루씩 굴린다(garch_fhs.roll_forward_variance).
 3. 경로: 표준화 잔차를 다시 뽑아 30거래일 경로를 만든다(crawling.analytics.garch.simulate_paths, 평균 0).
 4. 시나리오: sensitivities 표의 30일 베타(요인 1σ 변화 → 종목 30일 수익률 % 변화)로 분포 전체를 옮긴다.
@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import logging
 import math
+from datetime import date, timedelta
 from typing import Optional
 
 import numpy as np
@@ -53,59 +54,65 @@ BASELINE_MIN_RETURNS = 55       # 창 안 수익률이 이보다 적으면 거�
 
 
 # ---------------------------------------------------------------------------
-# 입력 (Supabase 읽기 전용)
+# 입력 (도구 레지스트리 invoke로 조회, 오케스트레이터 기획서 8장)
 
-def load_engine_inputs(ticker: str, as_of: str) -> dict:
-    """파라미터·적합일 뒤 수익률·현재가·민감도. 그날까지 알 수 있던 값만 읽는다."""
-    from crawling.db.postgres import connect
+BASELINE_LOOKBACK_DAYS = 180    # 대체 기준선용 시세 조회 기간(달력일). 64거래일과 연휴·거래정지일을 넉넉히 덮는다
 
-    with connect() as connection:
-        connection.read_only = True
-        sim = connection.execute(
-            "select as_of, status, params_json from sim_params where ticker = %s and as_of <= %s::date "
-            "order by as_of desc limit 1", (ticker, as_of)).fetchone()
-        garch_ok = sim is not None and sim[1] == "ok"
-        if garch_ok:
-            fit_as_of, _, params = sim
-            # 적합일 종가부터 기준일까지(거래정지일 제외, sim_loader와 같은 규칙)
-            closes = connection.execute(
-                "select trade_date, close from price_data where ticker = %s and volume > 0 "
-                "and trade_date >= %s and trade_date <= %s::date order by trade_date",
-                (ticker, fit_as_of, as_of)).fetchall()
-        else:
-            # 대체 기준선: 기준일까지 최근 64거래일 종가(수익률 63개)
-            closes = connection.execute(
-                "select trade_date, close from (select trade_date, close from price_data where ticker = %s "
-                "and volume > 0 and trade_date <= %s::date order by trade_date desc limit %s) recent "
-                "order by trade_date", (ticker, as_of, BASELINE_WINDOW + 1)).fetchall()
-        sens_as_of = connection.execute(
-            "select max(as_of) from sensitivities where ticker = %s and as_of <= %s::date", (ticker, as_of)).fetchone()[0]
-        sens = connection.execute(
-            "select factor, method, beta, ci_low, ci_high, direction_uncertain, factor_sigma from sensitivities "
-            "where ticker = %s and as_of = %s", (ticker, sens_as_of)).fetchall() if sens_as_of else []
+
+class UpstreamUnavailableError(Exception):
+    """데이터 조회 실패. "데이터 없음"과 구분한다(헌법 원칙 III)."""
+
+
+async def fetch_engine_inputs(ticker: str, as_of: str, invoke) -> dict:
+    """파라미터·시나리오 베타·시세를 invoke로 읽어 엔진 입력을 만든다. 그날까지 알 수 있던 값만 읽는다."""
+    sim = await invoke("get_simulation_params", {"ticker": ticker, "as_of": as_of}, caller="simulation")
+    if sim.error:
+        raise UpstreamUnavailableError(f"get_simulation_params: {sim.error}")
+    params = sim.data.get("params")
+    garch_ok = bool(params and params["status"] == "ok")
+    # GARCH: 적합일 종가부터 기준일까지. 대체 기준선: 기준일까지 최근 64거래일(아래 build_engine_inputs에서 자름)
+    date_from = params["as_of"] if garch_ok else (date.fromisoformat(as_of) - timedelta(days=BASELINE_LOOKBACK_DAYS)).isoformat()
+    price = await invoke("get_price_data", {"ticker": ticker, "date_from": date_from, "date_to": as_of, "as_of": as_of},
+                         caller="simulation")
+    if price.error:
+        raise UpstreamUnavailableError(f"get_price_data: {price.error}")
+    closes = [(row["price_date"], row["close"]) for row in price.data.get("prices") or []
+              if (row.get("volume") or 0) > 0 and row.get("close")]   # 거래정지일 제외(sim_loader와 같은 규칙)
+    return build_engine_inputs(ticker, as_of, sim.data, closes)
+
+
+def build_engine_inputs(ticker: str, as_of: str, simulation_params: dict, closes: list[tuple]) -> dict:
+    """get_simulation_params 결과와 (거래일, 종가) 목록 → 엔진 입력. DB 없이 테스트할 수 있게 값만 받는다."""
+    params = simulation_params.get("params")
+    betas = simulation_params.get("betas")
+    garch_ok = bool(params and params["status"] == "ok")
+    closes = sorted(closes)
+    if not garch_ok:
+        closes = closes[-(BASELINE_WINDOW + 1):]   # 최근 64거래일 종가(수익률 63개)
     if not closes:
         raise InsufficientHistoryError(f"{ticker}: {as_of}까지 시세가 없습니다")
     values = np.array([float(c) for _, c in closes])
     returns = (np.diff(np.log(values)) * 100) if len(values) > 1 else np.array([])
+    reason = None
     if not garch_ok:
-        reason = "no_params" if sim is None else (sim[2] or {}).get("status_reason") or sim[1]
+        reason = "no_params" if params is None else (params.get("status_reason") or params["status"])
         if len(returns) < BASELINE_MIN_RETURNS:
             raise InsufficientHistoryError(
                 f"{ticker}: GARCH 파라미터를 쓸 수 없고({reason}) 최근 수익률이 {len(returns)}개뿐입니다"
                 f"(대체 기준선은 {BASELINE_MIN_RETURNS}개 이상)")
     return {
         "mode": "garch" if garch_ok else "baseline",
-        "fallback_reason": None if garch_ok else reason,
-        "params": params if garch_ok else None,
-        "params_as_of": fit_as_of.isoformat() if garch_ok else (sim[0].isoformat() if sim else None),
+        "fallback_reason": reason,
+        "params": params["values"] if garch_ok else None,
+        "params_as_of": params["as_of"] if params else None,
         "returns_since_fit": returns if garch_ok else np.array([]),
         "baseline_returns": None if garch_ok else returns,
         "current_price": float(values[-1]),
-        "price_as_of": closes[-1][0].isoformat(),
-        "sensitivities": {(f, m): {"beta": float(b), "ci_low": float(lo), "ci_high": float(hi),
-                                   "direction_uncertain": bool(u), "factor_sigma": float(s)}
-                          for f, m, b, lo, hi, u, s in sens},
-        "sensitivities_as_of": sens_as_of.isoformat() if sens_as_of else None,
+        "price_as_of": str(closes[-1][0]),
+        "sensitivities": {(f["factor"], f["method"]): {key: f[key] for key in
+                                                         ("beta", "ci_low", "ci_high", "direction_uncertain", "factor_sigma")}
+                          for f in (betas or {}).get("factors") or []},
+        "sensitivities_as_of": betas["as_of"] if betas else None,
     }
 
 
@@ -201,8 +208,9 @@ def run_monte_carlo(
     seed: int = SEED,
     inputs: Optional[dict] = None,
 ) -> dict:
-    """기본 결과와 시나리오(what-if). inputs를 넘기면 DB를 읽지 않는다(테스트)."""
-    inputs = inputs or load_engine_inputs(ticker, as_of)
+    """기본 결과와 시나리오(what-if). inputs는 fetch_engine_inputs(또는 build_engine_inputs) 결과다."""
+    if inputs is None:
+        raise ValueError("inputs가 필요합니다(fetch_engine_inputs로 조회)")
     current_price = inputs["current_price"]
     garch = inputs.get("mode", "garch") == "garch"
     if garch:

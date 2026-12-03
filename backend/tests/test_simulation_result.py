@@ -98,7 +98,7 @@ def test_no_advice_wording_anywhere_in_result():
     # 투자 권유로 읽히는 문구 금지(계약 SimulationResult 설명, 기획서 4절). 결과에 나가는 모든 문자열을 검사한다
     texts = list(_strings(_result())) + list(_strings(_result(mode="baseline", fallback_reason="no_params", params=None,
                                                               baseline_returns=np.random.default_rng(2).normal(0, 2, 63))))
-    texts += list(mc.NO_BETA.values()) + [service.INTERNAL_ERROR_MESSAGE]
+    texts += list(mc.NO_BETA.values()) + [service.INTERNAL_ERROR_MESSAGE, service.UPSTREAM_ERROR_MESSAGE]
     assert all(find_forbidden(t) is None for t in texts)
     assert not any("매수" in t or "매도" in t for t in texts)
 
@@ -108,24 +108,71 @@ def test_failure_follows_contract():
     assert failure("005930", "upstream_unavailable", "x")["error_code"] == "internal_error"   # 계약 enum 밖은 internal_error
 
 
-@pytest.mark.parametrize("error, code", [(mc.InsufficientHistoryError("수익률 10개"), "insufficient_history"),
-                                         (RuntimeError("postgresql://secret@host"), "internal_error")])
-def test_service_returns_failure_without_leaking_exception(monkeypatch, error, code):
-    monkeypatch.setattr(service, "classify_risk_factors", lambda macro_agenda: [])
+class _Result:
+    def __init__(self, data, error=None):
+        self.data, self.error = data, error
 
-    def boom(**kw):
+
+def _service_env(monkeypatch, snapshot=_Result({"price_trend": {"volatility_1m": 0.42}})):
+    """분류기·엔진 입력은 가짜로, 엔진 계산은 진짜로. invoke는 실현 변동성 조회만 받는다."""
+    calls = []
+
+    async def fake_fetch(ticker, as_of, invoke):
+        return _inputs()
+
+    async def fake_invoke(name, args, *, caller):
+        calls.append((name, args, caller))
+        return snapshot
+
+    monkeypatch.setattr(service, "classify_risk_factors", lambda macro_agenda: [])
+    monkeypatch.setattr(service, "fetch_engine_inputs", fake_fetch)
+    monkeypatch.setattr(service, "run_monte_carlo", lambda **kw: mc.run_monte_carlo(n_paths=500, **kw))
+    return fake_invoke, calls
+
+
+@pytest.mark.parametrize("error, code", [(mc.InsufficientHistoryError("수익률 10개"), "insufficient_history"),
+                                         (RuntimeError("postgresql://secret@host"), "internal_error"),
+                                         (mc.UpstreamUnavailableError("get_price_data: price_unavailable"),
+                                          "internal_error")])
+def test_service_returns_failure_without_leaking_exception(monkeypatch, error, code):
+    invoke, _ = _service_env(monkeypatch)
+
+    async def boom(ticker, as_of, invoke):
         raise error
 
-    monkeypatch.setattr(service, "run_monte_carlo", boom)
-    result = asyncio.run(service.run_simulation("005930", "u1", {}, as_of="2026-11-25"))
+    monkeypatch.setattr(service, "fetch_engine_inputs", boom)
+    result = asyncio.run(service.run_simulation("005930", "u1", {}, as_of="2026-11-25", invoke=invoke))
     assert result["error_code"] == code
-    assert "secret" not in result["message"]
+    assert "secret" not in result["message"] and "price_unavailable" not in result["message"]
+
+
+def test_upstream_failure_says_data_could_not_be_loaded(monkeypatch):
+    invoke, _ = _service_env(monkeypatch)
+
+    async def boom(ticker, as_of, invoke):
+        raise mc.UpstreamUnavailableError("get_simulation_params: x")
+
+    monkeypatch.setattr(service, "fetch_engine_inputs", boom)
+    result = asyncio.run(service.run_simulation("005930", "u1", {}, as_of="2026-11-25", invoke=invoke))
+    assert result["message"] == service.UPSTREAM_ERROR_MESSAGE
 
 
 def test_service_does_not_need_user_profile(monkeypatch):
     # 온보딩 전 사용자도 돈다: 성향을 읽지 않는다
-    monkeypatch.setattr(service, "classify_risk_factors", lambda macro_agenda: [])
-    monkeypatch.setattr(service, "run_monte_carlo",
-                        lambda **kw: mc.run_monte_carlo(inputs=_inputs(), n_paths=500, **kw))
-    result = asyncio.run(service.run_simulation("005930", "not_onboarded", {}, as_of="2026-11-25"))
+    invoke, _ = _service_env(monkeypatch)
+    result = asyncio.run(service.run_simulation("005930", "not_onboarded", {}, as_of="2026-11-25", invoke=invoke))
     assert "error_code" not in result and result["ticker"] == "005930"
+
+
+def test_historical_volatility_from_derived_snapshot(monkeypatch):
+    invoke, calls = _service_env(monkeypatch)
+    result = asyncio.run(service.run_simulation("005930", "u1", {}, as_of="2026-11-25", invoke=invoke))
+    assert result["historical_volatility_1m"] == 0.42
+    assert calls == [("get_derived_snapshot", {"ticker": "005930", "as_of": "2026-11-25"}, "simulation")]
+
+
+def test_historical_volatility_failure_is_null_not_failure(monkeypatch):
+    # 비교용 값이라 조회에 실패해도 시뮬레이션은 끝낸다
+    invoke, _ = _service_env(monkeypatch, snapshot=_Result(None, "get_derived_snapshot_failed"))
+    result = asyncio.run(service.run_simulation("005930", "u1", {}, as_of="2026-11-25", invoke=invoke))
+    assert "error_code" not in result and result["historical_volatility_1m"] is None

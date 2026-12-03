@@ -15,6 +15,7 @@ from processing.functions.get_macro_data import get_macro_data
 from processing.functions.get_metric import get_metric
 from processing.functions.get_price_data import get_price_data
 from processing.functions.get_sensitivities import get_sensitivities
+from processing.functions.get_simulation_params import get_simulation_params
 from processing.functions.get_target_price_data import get_target_price_data
 from processing.functions.resolve_company import resolve_company
 from processing.functions.search_documents import search_documents
@@ -39,3 +40,7 @@ for fn, description, cost in (
     (get_sensitivities, "매크로 민감도(시장 효과 제외)", "db"),
 ):
     register(ToolSpec(name=fn.__name__, description=description, fn=fn, cost_class=cost))
+
+# 시뮬레이션 엔진 입력(GARCH 파라미터·시나리오 베타)은 시뮬레이션만 쓴다
+register(ToolSpec(name="get_simulation_params", description="GARCH 파라미터·시나리오 베타", fn=get_simulation_params,
+                  cost_class="db", allowed_callers=frozenset({"simulation"})))

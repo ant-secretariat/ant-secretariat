@@ -21,5 +21,8 @@ torch>=2.0.0
 # orchestrator (Agent C)
 langgraph>=1.0.0
 
+# observability (Langfuse, 오케스트레이터 기획서 9장). 키가 없으면 아무것도 보내지 않음
+langfuse>=5.0.0
+
 # agents/debate_renewal (Agent F 리빌드)
 pydantic>=2.6

@@ -20,6 +20,7 @@ from typing import Any, Awaitable, Callable, Optional
 
 from core.logging_setup import trace_id_var
 from functions import job_store
+from observability.tracing import observe
 import tools.specs  # noqa: F401  도구 레지스트리 등록
 
 logger = logging.getLogger(__name__)
@@ -72,7 +73,8 @@ async def run_job(job: dict) -> None:
         if handler is None:
             raise JobFailed("no_handler")
         await emit("job_started", {})
-        outcome = await asyncio.wait_for(handler(job, emit), JOB_TIMEOUT_SECONDS[job_type])
+        with observe(f"job:{job_type}", as_type="agent", metadata={"job_id": job_id}):
+            outcome = await asyncio.wait_for(handler(job, emit), JOB_TIMEOUT_SECONDS[job_type])
         await asyncio.to_thread(job_store.finish_job, job_id, status="completed", result=outcome.result,
                                 simulation_ready=outcome.simulation_ready)
         await emit("completed", outcome.completed_payload or {})

@@ -99,7 +99,7 @@ def test_worker_handler_passes_job_values_to_run_debate(monkeypatch):
     async def fake_run_debate(**kw):
         seen.update(kw)
         await kw["fetch_evidence"](kw["company"], PASS.allowed_agendas[0], kw["query"], kw["data_as_of"])
-        return SimpleNamespace(result=SimpleNamespace(model_dump=lambda mode: {"ok": True}), removed_claim_ids=[])
+        return SimpleNamespace(result=SimpleNamespace(model_dump=lambda mode: {"ok": True}), removed_claim_ids=[], usage=[])
 
     monkeypatch.setattr(debate, "invoke", fake_invoke)
     monkeypatch.setattr(debate, "run_debate", fake_run_debate)

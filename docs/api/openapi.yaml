@@ -1962,7 +1962,7 @@ components:
           type:
           - boolean
           - 'null'
-          description: 이 종목을 시뮬레이션할 수 있는지. 판정 기준일(입력 `as_of`, 없으면 오늘) 이전 가장 최근 `sim_params`의 `status`가 `ok`이면 true, 정상이 아니거나 파라미터가 없으면 false입니다. 조회 실패면 null입니다. 시뮬레이션 버튼은 토론 job의 `data_as_of`를 넘겨 다시 판정합니다(ADR 0013).
+          description: 이 종목을 시뮬레이션할 수 있는지. 판정 기준일(입력 `as_of`, 없으면 오늘) 이전 가장 최근 `sim_params`의 `status`가 `ok`이면 true입니다. 정상이 아니거나 파라미터가 없어도, 기준일까지 최근 64거래일(거래정지일 제외) 중 수익률이 55개 이상이면 단순 기준선으로 대체해 시뮬레이션하므로 true입니다(그보다 적으면 false). 조회 실패면 null입니다. 시뮬레이션 버튼은 토론 job의 `data_as_of`를 넘겨 다시 판정합니다(ADR 0013).
         simulation_params_as_of:
           type:
           - string

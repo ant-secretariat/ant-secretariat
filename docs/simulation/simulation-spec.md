@@ -167,10 +167,11 @@ macro_agenda, risk_agenda = (a if has_claims(a) else None for a in (agendas.get(
 
 | `error_code` | 언제 |
 | --- | --- |
-| `insufficient_history` | 그 기준일의 파라미터가 없거나 정상이 아님(보통은 버튼 단계에서 미리 걸러짐) |
+| `insufficient_history` | GARCH 파라미터를 쓸 수 없고 최근 64거래일 중 수익률도 55개 미만(보통은 버튼 단계에서 미리 걸러짐) |
 | `upstream_unavailable` | 데이터 조회 실패 |
 | `internal_error` | 그 밖의 오류 |
 
+- **단순 기준선으로 대체:** GARCH 파라미터를 쓸 수 없으면(지속성이 1에 붙은 수렴 실패 `nonstationary`, 이력 부족, 파라미터 없음) 최근 63거래일 변동성을 고정한 정규분포로 경로를 만들고 결과에 `model_id = baseline_vol63`과 사유를 표시합니다. 평가(#126)에서 범위 정확도가 GARCH와 같았던 방식이고, 시나리오(민감도)도 똑같이 적용합니다. 수익률이 55개 미만이면 그때만 거절합니다(데이터 에이전트 3개월 변동성과 같은 조건). 11/23 기준 T1 중 대체 대상은 수렴 실패 4종목(LG에너지솔루션·현대건설·LG유플러스·대덕전자)과 이력 부족 1종목(삼성에피스홀딩스)입니다.
 - 실패하면 시뮬레이션 job만 실패로 끝나고, 토론 job은 완료 그대로입니다.
 
 ### 3-4. `tier`와 `data_tier`

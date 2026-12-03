@@ -4089,7 +4089,7 @@ components:
         | --- | --- |
         | `debate` + `intent` | `metrics`, 아젠다 블록(아래 표), `documents` |
         | `debate`, `intent` 없음 | `target_prices`, `macro_data`, `documents`(`query`가 있을 때만) |
-        | `simulation` | `target_prices`, `price_data`, `macro_data`, `index_data`, `sim_params_as_of`, `simulation_ready` |
+        | `simulation` | `target_prices`, `price_data`, `macro_data`, `index_data`, `sim_params_as_of`, `simulation_ready`, `sim_params_error`(파라미터 조회 실패 때만) |
         | `trend_report` | `target_prices`, `price_data`, `macro_data`, `report_documents`·`news_documents`(`query`가 있을 때만, 각 15개) |
 
         **토론 아젠다별 지표·블록**
@@ -4186,6 +4186,9 @@ components:
           - boolean
           - 'null'
           description: '`simulation`만. `DataStatus.simulation_ready`와 같은 규칙입니다. 조회에 실패하면 null이고 `sim_params_error`가 있습니다.'
+        sim_params_error:
+          type: string
+          description: '`simulation`만. 파라미터 조회(`sim_params_as_of`·`simulation_ready`)에 실패했을 때만 있고, 값은 실패 코드(예 `data_status_unavailable`)입니다. 이때 두 값은 null입니다.'
         report_documents:
           type: object
           description: '`trend_report`만. 리포트 검색 결과(`search_documents` 결과).'

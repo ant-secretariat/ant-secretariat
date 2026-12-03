@@ -1,5 +1,16 @@
 // 화면 점검 전용 예시 데이터. 실제 수치나 실제 증권사 의견이 아니다.
-import type { Company, DataStatus, DebateJob, InsightBoardResult, TrendFeed, TrendReportResult, UserContext } from "../types";
+import type {
+  Company,
+  DebateJob,
+  DebateResult,
+  InsightBoardResult,
+  JobStartedEnvelope,
+  RejectedEnvelope,
+  SimulationRead,
+  TrendFeed,
+  TrendReportResult,
+  UserContext,
+} from "../types";
 
 const companies: Company[] = [
   { ticker: "000660", company: "SK하이닉스", sector: "메모리_HBM" },
@@ -12,66 +23,58 @@ const companies: Company[] = [
 const path = (start: number, end: number, n = 31) =>
   Array.from({ length: n }, (_, i) => start + ((end - start) * i) / (n - 1));
 
-const argument = (title: string, content: string, source: string, date: string, confidence: number, relation?: { title: string; body: string }, rebuttal_target?: string) => ({
-  rebuttal_target,
-  title,
-  content,
-  source_title: source,
-  source_date: date,
-  confidence,
-  relation_evidence: relation ? [relation] : undefined,
-});
+const claim = (claim_id: string, text: string, evidence_ids: string[]) => ({ claim_id, text, claim_type: "fact", evidence_ids });
 
-const debateResult = {
-  debate_result: {
-    meta: { ticker: "005930", company: "삼성전자", query: "", user_id: "mock", timestamp: "", data_richness: "" },
-    judge: {
-      user_profile: {},
-      overall_verdict: {
-        final_brief:
-          "양쪽 근거가 비슷해요. 회복 속도를 더 확인해 보세요. 메모리 가격 회복은 양쪽 모두 인정해요. 쟁점은 수요가 언제 돌아오는지예요.",
-      },
+const debateResult: DebateResult = {
+  meta: { data_as_of: "2026-11-05", generated_at: "2026-11-05T09:00:00+09:00", mode: "single", company: "삼성전자", ticker: "005930" },
+  evidence: [
+    { evidence_id: "S1", title: "A증권 리포트", date: "2026-11-04" },
+    { evidence_id: "S2", title: "B증권 리포트", date: "2026-11-02" },
+    { evidence_id: "S3", title: "C증권 리포트", date: "2026-11-01" },
+  ],
+  judge: {
+    overall_verdict: {
+      stance: "neutral",
+      confidence: null,
+      bull_score: 6,
+      bear_score: 6,
+      final_brief: "양쪽 근거가 비슷해요. 회복 속도를 더 확인해 보세요. 메모리 가격 회복은 양쪽 모두 인정해요.",
+      caution: null,
+      points_to_check: ["다음 분기 메모리 가격 흐름", "환율이 실적에 주는 영향"],
     },
-    agendas: [
-      {
-        agenda_id: 1,
-        agenda_title: "거시 환경",
-        bull: {
-          summary: "",
-          arguments: [
-            argument("환율 상승이 수출 실적에 도움이 돼요", "원화 약세 구간에서 영업이익이 늘어난 사례가 많아요.", "A증권 리포트", "2026-11-04", 0.6, {
-              title: "환율 민감도",
-              body: "삼성전자는 최근 3년 환율 변화와 양의 상관을 보였어요. 관계: 종목-매크로 민감도 / 값: +0.32 / 출처: 한국은행 환율, 시세 / 방법: 상관 기반 민감도 / 기준일: 2026-11-05",
-            }),
-            argument("메모리 가격 회복이 환율 효과를 더해 줘요", "가격과 환율이 함께 움직인 분기에 이익 개선 폭이 컸어요.", "B증권 리포트", "2026-11-03", 0.5),
-          ],
-        },
-        bear: {
-          summary: "",
-          arguments: [
-            argument("환율 효과는 원가 상승으로 줄어들 수 있어요", "수입 장비와 소재 비용도 함께 오르는 구간이에요.", "B증권 리포트", "2026-11-02", 0.6, {
-              title: "원가 영향",
-              body: "장비 수입 비중이 높은 구간에는 환율 상승이 원가에 먼저 반영될 수 있어요.",
-            }, "Bull은 환율 상승이 수출 실적에 도움이 된다고 주장해요."),
-          ],
-        },
-        verdict: { winner: "neutral", reasoning: "영향의 크기를 단정하기 어려워요. 환율과 원가를 함께 봐야 해요.", key_point: "다음 분기 메모리 가격 흐름" },
-      },
-      {
-        agenda_id: 2,
-        agenda_title: "위험 요인",
-        bull: {
-          summary: "",
-          arguments: [argument("재고 조정이 거의 끝났어요", "고객사 재고가 낮아졌다는 자료가 늘고 있어요.", "C증권 리포트", "2026-11-01", 0.8)],
-        },
-        bear: {
-          summary: "",
-          arguments: [argument("스마트폰 수요 회복이 늦어요", "완성품 수요가 약하면 메모리 회복도 늦어질 수 있어요.", "D증권 리포트", "2026-10-30", 0.6, undefined, "Bull은 재고 조정이 거의 끝났다고 주장해요.")],
-        },
-        verdict: { winner: "neutral", reasoning: "단기 수요 지표가 더 필요해요.", key_point: "환율이 실적에 주는 영향" },
-      },
-    ],
   },
+  agendas: [
+    {
+      id: "macro",
+      title: "산업 및 매크로 환경",
+      bull: {
+        confidence: null,
+        claims: [
+          claim("macro-B1", "원화 약세 구간에서 영업이익이 늘어난 사례가 많아요.", ["S1"]),
+          claim("macro-B2", "가격과 환율이 함께 움직인 분기에 이익 개선 폭이 컸어요.", ["S2"]),
+        ],
+      },
+      bear: {
+        confidence: null,
+        bull_claim_ref: "macro-B1",
+        agreed_points: [],
+        claims: [claim("macro-R1", "수입 장비와 소재 비용도 함께 오르는 구간이에요.", ["S2"])],
+      },
+      verdict: { winner: "neutral", reason: "영향의 크기를 단정하기 어려워요. 환율과 원가를 함께 봐야 해요.", score: { bull: 3, bear: 3 } },
+    },
+    {
+      id: "risk",
+      title: "리스크 요인",
+      bull: { confidence: null, claims: [claim("risk-B1", "고객사 재고가 낮아졌다는 자료가 늘고 있어요.", ["S3"])] },
+      bear: {
+        confidence: null,
+        bull_claim_ref: "risk-B1",
+        agreed_points: [],
+        claims: [claim("risk-R1", "완성품 수요가 약하면 메모리 회복도 늦어질 수 있어요.", ["S1"])],
+      },
+      verdict: { winner: "neutral", reason: "단기 수요 지표가 더 필요해요.", score: { bull: 3, bear: 3 } },
+    },
+  ],
 };
 
 const job = (over: Partial<DebateJob>): DebateJob => ({
@@ -82,60 +85,44 @@ const job = (over: Partial<DebateJob>): DebateJob => ({
   company: "삼성전자",
   sector: "메모리_HBM",
   status: "completed",
-  error_message: "",
+  debate_job_id: null,
+  data_as_of: "2026-11-05",
+  simulation_ready: true,
+  error_code: null,
+  failed_stage: null,
   created_at: new Date().toISOString(),
   updated_at: new Date().toISOString(),
-  request: { query: "최근 쟁점" },
   ...over,
 });
 
-const simulation = {
+const fan = { p5: path(100, 86), p25: path(100, 94), p50: path(100, 101), p75: path(100, 108), p95: path(100, 117) };
+const simulation: SimulationRead["simulation_result"] = {
+  ticker: "005930",
   current_price: 100,
-  chart_data: { base: { p5: path(100, 86), p10: path(100, 91), p50: path(100, 101), p90: path(100, 112), p95: path(100, 117) } },
-  interpretation:
-    "반영한 위험 변수: 환율, 메모리 가격. 환율 시나리오는 구간이 0을 포함해 방향이 불확실해요.",
+  summary: { median_return_pct: 1, expected_volatility_annualized: 0.3, var95_pct: -14, prob_loss_10pct: 0.12 },
+  quantiles: { p5: 86, p25: 94, p50: 101, p75: 108, p95: 117 },
+  fan_chart: fan,
+  data_as_of: "2026-11-05",
 };
+// 시뮬레이션 job: 버튼을 누른 뒤 약 3초 계산한다
+const simStarted: Record<string, number> = {};
 
-const sideOf = (agendas: typeof debateResult.debate_result.agendas, side: "bull" | "bear") =>
-  agendas.map((a) => ({ agenda_id: a.agenda_id, agenda_title: a.agenda_title, ...a[side] }));
-
-const running = job({ job_id: "mock-running", status: "running", created_at: new Date(Date.now() - 72_000).toISOString(), partial_result: { stage: "data_collected" } });
+const running = job({ job_id: "mock-running", status: "running", created_at: new Date(Date.now() - 72_000).toISOString() });
 
 let liveStart = 0;
 let liveCompany = "삼성전자";
-/** 화면 점검용: 시작 후 약 45초에 걸쳐 실제 단계 순서대로 진행한다. */
+/** 화면 점검용: 시작 후 약 10초 뒤 완료된다. mock에는 진행 이벤트(SSE)가 없다. */
 function liveJob(): DebateJob {
   liveStart ||= Date.now();
-  const t = (Date.now() - liveStart) / 1000;
-  const base = { company: liveCompany, created_at: new Date(liveStart).toISOString() };
-  const agendas = debateResult.debate_result.agendas;
-  if (t >= 45) return job({ ...base, job_id: "mock-running", debate_result: debateResult, simulation_result: simulation });
-  const stage = t < 3 ? undefined : t < 8 ? "data_collected" : t < 20 ? "bull_completed" : t < 41 ? "bear_completed" : "judge_completed";
-  return job({
-    ...base,
-    job_id: "mock-running",
-    status: "running",
-    partial_result: {
-      stage,
-      bull_output: t >= 8 ? { agendas: sideOf(agendas, "bull") } : {},
-      bear_output: t >= 20 ? { agendas: sideOf(agendas, "bear") } : {},
-    },
-  });
+  const base = { company: liveCompany, created_at: new Date(liveStart).toISOString(), job_id: "mock-running" };
+  return job(Date.now() - liveStart >= 10_000 ? base : { ...base, status: "running" });
 }
 
 const jobs: DebateJob[] = [
   running,
-  job({
-    job_id: "mock-done",
-    company: "SK하이닉스",
-    ticker: "000660",
-    debate_result: debateResult,
-    simulation_result: simulation,
-    created_at: "2026-11-04T21:15:00+09:00",
-    updated_at: "2026-11-04T21:18:00+09:00",
-  }),
-  job({ job_id: "mock-presim", company: "NAVER", ticker: "035420", status: "debate_completed", debate_result: debateResult, created_at: "2026-11-03T19:02:00+09:00" }),
-  job({ job_id: "mock-failed", company: "카카오", ticker: "035720", status: "failed", created_at: "2026-11-01T08:30:00+09:00" }),
+  job({ job_id: "mock-done", company: "SK하이닉스", ticker: "000660", created_at: "2026-11-04T21:15:00+09:00" }),
+  job({ job_id: "mock-nosim", company: "NAVER", ticker: "035420", simulation_ready: false, created_at: "2026-11-03T19:02:00+09:00" }),
+  job({ job_id: "mock-failed", company: "카카오", ticker: "035720", status: "failed", error_code: "llm_unavailable", created_at: "2026-11-01T08:30:00+09:00" }),
 ];
 
 const report: TrendReportResult = {
@@ -164,8 +151,6 @@ const wait = <T,>(value: T) => new Promise<T>((resolve) => setTimeout(() => reso
 export const mockApi = {
   health: () => wait({ status: "ok" }),
   companies: () => wait(companies),
-  dataStatus: (ticker: string): Promise<DataStatus> =>
-    wait({ ticker, company: "", available: { reports: ticker !== "035720" }, latest: {} }),
   createUser: (userId: string) => wait({ user_id: userId, created: true }),
   resetUser: (userId: string) => (saved = false, wait)({ user_id: userId, deleted_jobs: jobs.length, deleted_user: true }),
   saveOnboarding: (_payload: Record<string, unknown>): Promise<Record<string, unknown>> => {
@@ -190,15 +175,43 @@ export const mockApi = {
     ),
   trendReport: (payload: { company: string }) =>
     wait(payload.company === "카카오" ? { ...report, company: "카카오", cards: {}, evidence: [] } : { ...report, company: payload.company }),
-  startDebate: (payload: { company: string }) => (
-    (liveStart = Date.now()), (liveCompany = payload.company),
-    wait({ job_id: "mock-running", status: "queued", request_type: "debate", ticker: "", company: payload.company })
-  ),
+  startDebate: (payload: { company: string }): Promise<JobStartedEnvelope | RejectedEnvelope> => {
+    if (payload.company === "카카오") {
+      return wait({
+        status: "rejected",
+        reason: {
+          code: "data_collecting",
+          message: "아직 자료를 모으는 중이에요",
+          next_action: { type: "check_back_later" },
+        },
+      });
+    }
+    liveStart = Date.now();
+    liveCompany = payload.company;
+    return wait({ status: "job_started", job: { job_id: "mock-running", reused: false } });
+  },
   debateJob: (jobId: string) => {
     if (jobId === "mock-running") return wait(liveJob());
     const found = jobs.find((j) => j.job_id === jobId);
     return found ? wait(found) : Promise.reject(new Error("not found"));
   },
+  debateResult: (_jobId: string) => wait(debateResult),
+  simulate: (jobId: string): Promise<JobStartedEnvelope | RejectedEnvelope> => {
+    simStarted[jobId] = Date.now();
+    return wait({ status: "job_started", job: { job_id: `${jobId}-sim`, reused: false } });
+  },
+  simulation: (jobId: string): Promise<SimulationRead> => {
+    const at = simStarted[jobId];
+    if (!at) return wait({ job_id: jobId, simulation_job_id: null, status: null, simulation_result: null });
+    const done = Date.now() - at >= 3000;
+    return wait({
+      job_id: jobId,
+      simulation_job_id: `${jobId}-sim`,
+      status: done ? "completed" : "running",
+      simulation_result: done ? simulation : null,
+    });
+  },
+  jobEventsUrl: (_jobId: string): string | null => null,
   userJobs: (_userId: string) => wait(jobs),
   sendFeedback: (_jobId: string, _payload: { helpful: boolean; reason?: string }): Promise<Record<string, unknown>> => wait({}),
   trendFeed: (_userId: string): Promise<TrendFeed> =>

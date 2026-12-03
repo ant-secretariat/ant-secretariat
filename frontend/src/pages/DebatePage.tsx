@@ -2,7 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ThumbsDown, ThumbsUp } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
-import { api } from "../api/client";
+import { ApiError, api } from "../api/client";
 import { DebateChat, plainNames } from "../components/DebateChat";
 import { SimulationChart, simulationStats } from "../components/SimulationChart";
 import {
@@ -19,9 +19,10 @@ import {
   TopBar,
 } from "../components/ui";
 import { profiles, sectorLabel } from "../data/onboarding";
-import { debateStep, isOutOfScope, stepBanner, stepHeadline } from "../lib/debate";
+import { debateStep, eventsToChat, isOutOfScope, resultToChat, stepBanner, stepHeadline } from "../lib/debate";
+import { useJobEvents } from "../lib/useJobEvents";
 import { useAppStore } from "../store/appStore";
-import type { Company, DebateJob, SimulationResult } from "../types";
+import type { Company, DebateJob, JobEvent, Reason, SimulationResult } from "../types";
 
 const terminal = new Set(["completed", "failed"]);
 const topics = ["목표주가가 오른 근거", "최근 쟁점", "위험 요인"];
@@ -47,7 +48,8 @@ function StartView() {
   const [company, setCompany] = useState<Company>();
   const [topic, setTopic] = useState<string>();
   const [text, setText] = useState("");
-  const [screen, setScreen] = useState<"form" | "scope" | "collecting">("form");
+  const [screen, setScreen] = useState<"form" | "scope">("form");
+  const [rejected, setRejected] = useState<Reason>();
 
   const all = companies.data ?? [];
   const sectors = context.data?.interest_sectors?.length
@@ -58,25 +60,79 @@ function StartView() {
   const activeCompany = company && company.sector === activeSector ? company : inSector[0];
 
   const start = useMutation({
-    mutationFn: async (query: string) => {
-      const status = await api.dataStatus(activeCompany!.ticker);
-      if (!status.available.reports) return null;
-      return api.startDebate({ user_id: userId, company: activeCompany!.company, query });
-    },
+    mutationFn: (p: { company: string; query: string }) => api.startDebate({ user_id: userId, ...p }),
     onSuccess: (data) => {
-      if (!data) return setScreen("collecting");
-      setCurrentJobId(data.job_id);
+      if (data.status === "rejected") return setRejected(data.reason);
+      setCurrentJobId(data.job.job_id);
       client.invalidateQueries({ queryKey: ["user-jobs", userId] });
-      navigate(`/debate/${data.job_id}`);
+      navigate(`/debate/${data.job.job_id}`);
     },
   });
+  const run = (company: string, query: string) => {
+    setRejected(undefined);
+    setScreen("form");
+    start.mutate({ company, query });
+  };
+  // 이미 진행 중인 토론이 있으면(409) 그 토론으로 안내한다
+  const existingJob =
+    start.error instanceof ApiError && start.error.reason?.next_action?.type === "view_existing_job"
+      ? String(start.error.reason.next_action.payload?.job_id ?? "")
+      : "";
 
   const begin = (override?: string) => {
     const query = override ?? (text.trim() || topic || `${activeCompany!.company}의 최근 쟁점`);
     if (isOutOfScope(query)) return setScreen("scope");
-    setScreen("form");
-    start.mutate(query);
+    run(activeCompany!.company, query);
   };
+
+  if (rejected) {
+    const action = rejected.next_action;
+    const alternatives = (action?.payload?.alternatives ?? []) as Array<{ ticker: string; company: string }>;
+    const topics = (action?.payload?.topics ?? []) as Array<{ id: string; title: string }>;
+    return (
+      <div className="screen">
+        <TopBar title="찬반 토론" back={() => setRejected(undefined)} />
+        <Ant kind="alert" size={100} />
+        <h2 className="display gap-top">{rejected.message}</h2>
+        {action?.type === "check_back_later" ? (
+          <>
+            <p className="lead">내일 다시 확인해 주세요.</p>
+            <Button variant="secondary" onClick={() => navigate(`/trend-report/${activeCompany?.ticker}`)}>
+              트렌드 리포트 보기
+            </Button>
+          </>
+        ) : null}
+        {alternatives.length ? (
+          <>
+            <p className="lead">이 종목은 바로 살펴볼 수 있어요.</p>
+            <div className="chips">
+              {alternatives.map((a) => (
+                <Chip key={a.ticker} selected={false} onClick={() => run(a.company, `${a.company}의 최근 쟁점`)}>
+                  {a.company}
+                </Chip>
+              ))}
+            </div>
+          </>
+        ) : null}
+        {topics.length && activeCompany ? (
+          <>
+            <p className="lead">아래 주제는 함께 살펴볼 수 있어요.</p>
+            <div className="options" role="radiogroup" aria-label="살펴볼 수 있는 주제">
+              {topics.map((t) => (
+                <OptionCard
+                  key={t.id}
+                  selected={false}
+                  onClick={() => run(activeCompany.company, `${activeCompany.company} ${t.title}`)}
+                >
+                  {t.title}
+                </OptionCard>
+              ))}
+            </div>
+          </>
+        ) : null}
+      </div>
+    );
+  }
 
   if (screen === "scope") {
     return (
@@ -96,20 +152,6 @@ function StartView() {
             </OptionCard>
           ))}
         </div>
-      </div>
-    );
-  }
-
-  if (screen === "collecting") {
-    return (
-      <div className="screen">
-        <TopBar title="찬반 토론" back={() => setScreen("form")} />
-        <Ant kind="alert" size={100} />
-        <h2 className="display gap-top">아직 자료를 모으는 중이에요</h2>
-        <p className="lead">내일 다시 확인해 주세요.</p>
-        <Button variant="secondary" onClick={() => navigate(`/trend-report/${activeCompany?.ticker}`)}>
-          트렌드 리포트 보기
-        </Button>
       </div>
     );
   }
@@ -167,7 +209,12 @@ function StartView() {
         <p className="helper">비워두면 기본 질문으로 시작해요.</p>
       </div>
 
-      {start.error ? <ErrorText>토론을 시작하지 못했어요. 다시 시도해 주세요.</ErrorText> : null}
+      {start.error ? <ErrorText>{start.error.message || "토론을 시작하지 못했어요. 다시 시도해 주세요."}</ErrorText> : null}
+      {existingJob ? (
+        <Button variant="secondary" onClick={() => navigate(`/debate/${existingJob}`)}>
+          진행 중인 토론 보기
+        </Button>
+      ) : null}
       <Button disabled={!activeCompany || start.isPending} onClick={() => begin()}>
         {start.isPending ? "시작하고 있어요" : "토론 시작"}
       </Button>
@@ -183,9 +230,12 @@ function JobView({ jobId }: { jobId: string }) {
     queryFn: () => api.debateJob(jobId),
     refetchInterval: (q) => {
       const status = q.state.data?.status;
-      return status && terminal.has(status) ? false : 2500;
+      // 진행은 SSE로 받고, 폴링은 연결이 안 될 때를 위한 예비다
+      return status && terminal.has(status) ? false : 5000;
     },
   });
+  const running = job.data?.status === "queued" || job.data?.status === "running";
+  const events = useJobEvents(jobId, running, () => job.refetch());
 
   if (job.isLoading) {
     return (
@@ -208,24 +258,16 @@ function JobView({ jobId }: { jobId: string }) {
   }
   const data = job.data;
   return data.status === "queued" || data.status === "running" || data.status === "failed" ? (
-    <ProgressView job={data} />
+    <ProgressView job={data} events={events} />
   ) : (
     <ResultView job={data} />
   );
 }
 
-function ProgressView({ job }: { job: DebateJob }) {
-  const step = debateStep(job);
+function ProgressView({ job, events }: { job: DebateJob; events: JobEvent[] }) {
+  const step = debateStep(events);
   const seconds = useElapsed(job.created_at);
-  const bulls = job.partial_result?.bull_output?.agendas ?? [];
-  const bears = job.partial_result?.bear_output?.agendas ?? [];
-  // 반대 측이 첫 주장부터 차례로 답하도록, 그 전에는 첫 아젠다만 보여 준다.
-  const agendas = (bears.length ? bulls : bulls.slice(0, 1)).map((a, i) => ({
-    id: a.agenda_id,
-    title: a.agenda_title,
-    bull: a,
-    bear: bears[i],
-  }));
+  const agendas = eventsToChat(events);
   const typing = step === 1 ? "bull" : step === 2 ? "bear" : step >= 3 ? "judge" : undefined;
 
   return (
@@ -266,15 +308,7 @@ function useElapsed(iso: string) {
 }
 
 function ResultView({ job }: { job: DebateJob }) {
-  const [showSim, setShowSim] = useState(false);
-  const debate = job.debate_result?.debate_result;
-  const verdict = debate?.judge?.overall_verdict ?? {};
-  const brief = plainNames(String(verdict.final_brief ?? ""));
-  const [headline, ...rest] = brief.split(/(?<=[.!?요다])\s+/);
-  const agendas = debate?.agendas ?? [];
-  const simulation = job.simulation_result as SimulationResult | undefined;
-  const hasSim = Boolean(simulation && Object.keys(simulation).length);
-  const simWaiting = job.status === "debate_completed" || job.status === "simulation_running";
+  const result = useQuery({ queryKey: ["debate-result", job.job_id], queryFn: () => api.debateResult(job.job_id) });
   const userId = useAppStore((state) => state.userId) ?? "";
   const context = useQuery({
     queryKey: ["user-context", userId],
@@ -282,50 +316,46 @@ function ResultView({ job }: { job: DebateJob }) {
     retry: false,
   });
   const focus = profiles[context.data?.risk_profile ?? ""]?.focus;
-  const keyPoints = agendas.map((a) => a.verdict?.key_point).filter(Boolean).slice(0, 2);
+  const verdict = result.data?.judge.overall_verdict;
+  const brief = plainNames(verdict?.final_brief ?? "");
+  const [headline, ...rest] = brief.split(/(?<=[.!?요다])\s+/);
+  const keyPoints = verdict?.points_to_check.slice(0, 2) ?? [];
 
   return (
     <div className="screen">
       <TopBar title={`${job.company} 토론 결과`} back="/history" />
-      <section className="verdict">
-        <h2>{headline || "판정 결과를 정리했어요."}</h2>
-        {rest.length ? <p>{rest.join(" ")}</p> : null}
-      </section>
-
-      {showSim && hasSim ? (
-        <SimulationCard simulation={simulation!} />
-      ) : (
-        <section className="card sim-cta">
-          <h3>이 위험이 가격에 어느 범위로 나타날까요?</h3>
-          <p className="caption">
-            {simWaiting ? "시뮬레이션을 계산하고 있어요." : "결과는 판정 아래에 이어서 보여드려요."}
-          </p>
-          <Button disabled={simWaiting || !hasSim} onClick={() => setShowSim(true)}>
-            {simWaiting ? "계산하고 있어요" : hasSim ? "가격 시나리오 보기" : "시나리오를 만들지 못했어요"}
+      {result.isLoading ? <Skeleton /> : null}
+      {result.error ? (
+        <>
+          <ErrorText>토론 결과를 불러오지 못했어요.</ErrorText>
+          <Button variant="secondary" onClick={() => result.refetch()}>
+            다시 시도
           </Button>
-        </section>
-      )}
-
-      {keyPoints.length ? (
-        <section className="focus">
-          <h3>먼저 확인할 것</h3>
-          <p>온보딩 답변에 맞춰 {focus ?? "확인할 내용"}을 앞에 뒀어요. 결론은 성향과 관계없이 같아요.</p>
-          {keyPoints.map((k) => (
-            <strong key={k}>{k}</strong>
-          ))}
-        </section>
+        </>
       ) : null}
+      {result.data ? (
+        <>
+          <section className="verdict">
+            <h2>{headline || "판정 결과를 정리했어요."}</h2>
+            {rest.length ? <p>{rest.join(" ")}</p> : null}
+          </section>
 
-      <h2 className="section-title">토론 내용</h2>
-      <DebateChat
-        agendas={agendas.map((a) => ({
-          id: a.agenda_id,
-          title: a.agenda_title,
-          bull: a.bull,
-          bear: a.bear,
-          reasoning: a.verdict?.reasoning,
-        }))}
-      />
+          <SimulationSection job={job} />
+
+          {keyPoints.length ? (
+            <section className="focus">
+              <h3>먼저 확인할 것</h3>
+              <p>온보딩 답변에 맞춰 {focus ?? "확인할 내용"}을 앞에 뒀어요. 결론은 성향과 관계없이 같아요.</p>
+              {keyPoints.map((k) => (
+                <strong key={k}>{k}</strong>
+              ))}
+            </section>
+          ) : null}
+
+          <h2 className="section-title">토론 내용</h2>
+          <DebateChat agendas={resultToChat(result.data)} />
+        </>
+      ) : null}
 
       <FeedbackCard jobId={job.job_id} />
       <AiNote />
@@ -334,15 +364,69 @@ function ResultView({ job }: { job: DebateJob }) {
   );
 }
 
+/** 시뮬레이션은 버튼으로 만드는 별도 job이다(ADR 0013). */
+function SimulationSection({ job }: { job: DebateJob }) {
+  const client = useQueryClient();
+  const [open, setOpen] = useState(false);
+  const sim = useQuery({
+    queryKey: ["simulation", job.job_id],
+    queryFn: () => api.simulation(job.job_id),
+    enabled: Boolean(job.simulation_ready),
+    refetchInterval: (q) => {
+      const status = q.state.data?.status;
+      return status === "queued" || status === "running" ? 2000 : false;
+    },
+  });
+  const start = useMutation({
+    mutationFn: () => api.simulate(job.job_id),
+    onSuccess: () => client.invalidateQueries({ queryKey: ["simulation", job.job_id] }),
+  });
+  const make = () => {
+    setOpen(true);
+    start.mutate();
+  };
+
+  const status = sim.data?.status;
+  const result = sim.data?.simulation_result;
+  if (open && status === "completed" && result && "fan_chart" in result) return <SimulationCard simulation={result} />;
+
+  let caption = "결과는 판정 아래에 이어서 보여드려요.";
+  let button = <Button onClick={make}>가격 시나리오 만들기</Button>;
+  if (!job.simulation_ready) {
+    caption = "이 종목은 시뮬레이션을 지원하지 않아요.";
+    button = <Button disabled>가격 시나리오 만들기</Button>;
+  } else if (start.isPending || status === "queued" || status === "running") {
+    caption = "시뮬레이션을 계산하고 있어요.";
+    button = <Button disabled>계산하고 있어요</Button>;
+  } else if (status === "completed") {
+    button = <Button onClick={() => setOpen(true)}>가격 시나리오 보기</Button>;
+  } else if (status === "failed" && result && "error_code" in result) {
+    // 시세 이력이 부족하면 다시 해도 같은 결과라 다시 시도를 주지 않는다
+    caption = result.error_code === "insufficient_history" ? "시세 이력이 부족해 시뮬레이션을 만들 수 없어요." : result.message;
+    button =
+      result.error_code === "insufficient_history" ? <Button disabled>가격 시나리오 만들기</Button> : <Button onClick={make}>다시 계산하기</Button>;
+  }
+  const rejected = start.data?.status === "rejected" ? start.data.reason.message : start.error?.message;
+
+  return (
+    <section className="card sim-cta">
+      <h3>이 위험이 가격에 어느 범위로 나타날까요?</h3>
+      <p className="caption">{caption}</p>
+      {rejected ? <ErrorText>{rejected}</ErrorText> : null}
+      {button}
+    </section>
+  );
+}
+
 function SimulationCard({ simulation }: { simulation: SimulationResult }) {
-  const base = simulation.chart_data?.base;
-  const stats = simulationStats(base, simulation.current_price);
+  const paths = simulation.fan_chart;
+  const stats = simulationStats(paths, simulation.current_price);
   return (
     <section className="card sim">
       <h3>
         {stats ? `${stats.days}일 ` : ""}가격 범위{stats ? ` (${stats.lowName}~${stats.highName})` : ""}
       </h3>
-      <SimulationChart paths={base} />
+      <SimulationChart paths={paths} />
       {stats ? <p className="caption">오늘부터 {stats.days}일. 가운데 점선은 중앙값이에요.</p> : null}
       {stats ? (
         <dl>
@@ -360,7 +444,6 @@ function SimulationCard({ simulation }: { simulation: SimulationResult }) {
           </div>
         </dl>
       ) : null}
-      {simulation.interpretation ? <p className="sim-text">{simulation.interpretation}</p> : null}
       <p className="sim-note">
         이 결과는 과거 데이터와 가정에 기반한 가상의 시나리오이며, 미래 수익률이나 가격을 예측·보장하지 않습니다.
       </p>

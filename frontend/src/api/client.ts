@@ -1,8 +1,12 @@
 import { mockApi } from "./mock";
 import type {
   Company,
-  DataStatus,
   DebateJob,
+  DebateResult,
+  JobStartedEnvelope,
+  Reason,
+  RejectedEnvelope,
+  SimulationRead,
   InsightBoardResult,
   InsightFeature,
   TrendFeed,
@@ -14,6 +18,17 @@ const API_BASE_URL = import.meta.env.VITE_API_BASE_URL ?? "http://127.0.0.1:8000
 const ngrokBypassHeaders = API_BASE_URL.includes("ngrok-free")
   ? { "ngrok-skip-browser-warning": "true" }
   : {};
+
+// Problem 응답(4xx/5xx). reason.next_action으로 화면이 다음 행동을 고른다.
+export class ApiError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+    readonly reason: Reason | null,
+  ) {
+    super(message);
+  }
+}
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const headers = new Headers(init?.headers);
@@ -27,13 +42,15 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 
   if (!response.ok) {
     let message = `${response.status} ${response.statusText}`;
+    let reason: Reason | null = null;
     try {
       const body = await response.json();
-      message = body.detail ?? message;
+      reason = body.reason ?? null;
+      message = reason?.message ?? body.detail ?? message;
     } catch {
       // Keep the HTTP status message.
     }
-    throw new Error(typeof message === "string" ? message : JSON.stringify(message));
+    throw new ApiError(typeof message === "string" ? message : JSON.stringify(message), response.status, reason);
   }
 
   return response.json() as Promise<T>;
@@ -45,7 +62,6 @@ const realApi = {
     const data = await request<{ companies: Company[] }>("/companies");
     return data.companies;
   },
-  dataStatus: (ticker: string) => request<DataStatus>(`/companies/${ticker}/data-status`),
   createUser: (userId: string) =>
     request<{ user_id: string; created: boolean }>("/users", {
       method: "POST",
@@ -85,23 +101,26 @@ const realApi = {
     return data.report;
   },
   startDebate: (payload: { user_id: string; company: string; query: string }) =>
-    request<{
-      job_id: string;
-      status: string;
-      request_type: string;
-      ticker: string;
-      company: string;
-    }>("/orchestrate/debate", {
+    request<JobStartedEnvelope | RejectedEnvelope>("/orchestrate/debate", {
       method: "POST",
-      body: JSON.stringify(payload),
+      body: JSON.stringify({ user_id: payload.user_id, companies: [payload.company], query: payload.query }),
     }),
   debateJob: async (jobId: string) => {
     const data = await request<{ job: DebateJob }>(`/debate/jobs/${jobId}`);
     return data.job;
   },
+  debateResult: async (jobId: string) => {
+    const data = await request<{ debate_result: DebateResult | null }>(`/debate/jobs/${jobId}/result`);
+    return data.debate_result;
+  },
+  simulate: (jobId: string) =>
+    request<JobStartedEnvelope | RejectedEnvelope>(`/orchestrate/debate/${jobId}/simulate`, { method: "POST" }),
+  simulation: (jobId: string) => request<SimulationRead>(`/debate/jobs/${jobId}/simulation`),
+  // SSE 주소. mock에서는 null을 줘서 폴링만 쓴다.
+  jobEventsUrl: (jobId: string): string | null => `${API_BASE_URL}/jobs/${jobId}/events`,
   userJobs: async (userId: string) => {
     const data = await request<{ jobs: DebateJob[] }>(`/users/${userId}/jobs`);
-    return data.jobs;
+    return data.jobs.filter((job) => job.job_type === "debate");
   },
   sendFeedback: (jobId: string, payload: { helpful: boolean; reason?: string }) =>
     request<Record<string, unknown>>(`/debate/jobs/${jobId}/feedback`, {

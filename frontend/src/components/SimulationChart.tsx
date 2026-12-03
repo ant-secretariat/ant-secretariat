@@ -2,9 +2,8 @@ import type { PercentilePath } from "../types";
 
 function bands(paths?: PercentilePath) {
   if (!paths?.p50?.length) return null;
-  // 서버는 현재 p10/p90을 주고, 계약서(openapi)는 p5/p95를 예정한다. 있는 쪽을 그대로 쓴다.
   const outer = paths.p5 && paths.p95 ? { low: paths.p5, high: paths.p95, lowName: "p5", highName: "p95" } : null;
-  const inner = paths.p10 && paths.p90 ? { low: paths.p10, high: paths.p90, lowName: "p10", highName: "p90" } : null;
+  const inner = paths.p25 && paths.p75 ? { low: paths.p25, high: paths.p75, lowName: "p25", highName: "p75" } : null;
   const widest = outer ?? inner;
   return widest ? { outer, inner, widest, mid: paths.p50 } : null;
 }

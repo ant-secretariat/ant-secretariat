@@ -117,6 +117,26 @@ def test_macro_ignores_date_from_so_monthly_indicators_keep_previous_month(monke
     assert seen == [{"date_to": "2026-12-03", "as_of": "2026-12-03"}]
 
 
+CPI = {"indicator_id": "CPI", "indicator_name": "소비자물가", "frequency": "monthly", "records": [
+    {"date": "2026-11-01", "value": 3.0}, {"date": "2026-10-01", "value": 3.1}, {"date": "2026-09-01", "value": 2.9}]}
+FX = {"indicator_id": "USDKRW", "indicator_name": "원달러 환율", "frequency": "daily", "records": [
+    {"date": "2026-12-03", "value": 1400.0}, {"date": "2026-12-02", "value": 1400.0},
+    {"date": "2026-11-03", "value": 1380.0}]}
+
+
+@pytest.mark.parametrize("indicator, date_from, expected", [
+    (FX, "2026-11-03", ("2026-11-03", "2026-12-03", "up")),    # 일간: 기간 첫날 vs 마지막 날
+    (CPI, "2026-09-01", ("2026-09-01", "2026-11-01", "up")),   # 월간: 기간 시작 달 vs 끝 달
+    (CPI, "2026-11-20", ("2026-10-01", "2026-11-01", "down")),  # 시작·끝이 같은 달(발표 지연) → 직전 달
+    (FX, None, ("2026-12-02", "2026-12-03", "flat")),           # 기간 없음 → 직전값
+    (CPI, "2020-01-01", ("2026-09-01", "2026-11-01", "up")),   # 이력보다 이른 시작 → 가장 오래된 값
+])
+def test_macro_badge_compares_period_start_and_end(indicator, date_from, expected):
+    item = {"ticker": "macro", "company": "매크로 지표", "status": "ok", "data": {"indicators": [indicator]}}
+    badge = compute_badges("macro", summarize_for_comment("macro", [item], {}, date_from))[0]
+    assert (badge["compared_from"], badge["compared_to"], badge["direction"]) == expected
+
+
 def test_price_change_within_tenth_percent_is_flat():
     summary = {"companies": [{"ticker": "005930", "company": "삼성전자", "change_rate": 0.0004}]}
     assert compute_badges("price", summary)[0]["direction"] == "flat"

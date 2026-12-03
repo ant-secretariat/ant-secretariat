@@ -2619,6 +2619,18 @@ components:
           - down
           - flat
           - null
+        compared_from:
+          type:
+          - string
+          - 'null'
+          format: date
+          description: macro_direction만. 비교 기준 값의 날짜(월간 지표는 그 달 1일). 기간 시작 시점 값이며, 월간 지표 발표 지연으로 시작·끝이 같은 값이면 직전값의 날짜입니다. 다른 배지는 null입니다.
+        compared_to:
+          type:
+          - string
+          - 'null'
+          format: date
+          description: macro_direction만. 비교한 최신 값의 날짜(기간 끝 이전 최신). 다른 배지는 null입니다.
     InsightBoardResult:
       type: object
       required:

@@ -57,7 +57,7 @@ async def run_insight_board(companies: list[dict], feature: InsightBoardFeature,
     if len(failed) == len(items):
         raise UpstreamUnavailableError("데이터를 불러오지 못했어요. 잠시 후 다시 시도해 주세요.")
 
-    summary = summarize_for_comment(feature, items, snapshots)
+    summary = summarize_for_comment(feature, items, snapshots, date_from)
     text = await _comment(summary, any(i["status"] == "ok" for i in items))
     meta = response_meta(_data_as_of(feature, items))
     result = {"status": "partial" if failed else "ok", "feature": feature, "items": items,

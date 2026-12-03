@@ -10,8 +10,10 @@ FLAT_RATE = 0.001  # 기간 변화율이 ±0.1% 안이면 보합
 WORDS = {"up": "상승", "down": "하락", "flat": "보합"}
 
 
-def _badge(type_: str, ticker: Optional[str], label: str, value=None, direction: Optional[str] = None) -> dict:
-    return {"type": type_, "ticker": ticker, "label": label, "value": value, "direction": direction}
+def _badge(type_: str, ticker: Optional[str], label: str, value=None, direction: Optional[str] = None,
+           compared_from: Optional[str] = None, compared_to: Optional[str] = None) -> dict:
+    return {"type": type_, "ticker": ticker, "label": label, "value": value, "direction": direction,
+            "compared_from": compared_from, "compared_to": compared_to}
 
 
 def _period(indicator: dict) -> str:
@@ -34,5 +36,5 @@ def compute_badges(feature: str, summary: dict) -> list[dict]:
     for ind in summary.get("indicators", []):
         if ind["direction"]:
             badges.append(_badge("macro_direction", None, f"{ind['name']} {WORDS[ind['direction']]} · {_period(ind)}",
-                                 ind["latest"], ind["direction"]))
+                                 ind["latest"], ind["direction"], ind["base_date"], ind["date"]))
     return badges

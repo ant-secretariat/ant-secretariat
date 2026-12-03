@@ -35,19 +35,27 @@ def _disclosure(item: dict) -> dict:
             "latest_titles": [d["title"] for d in rows[:3]]}
 
 
-def _indicator(indicator: dict) -> dict:
-    records = indicator["records"]  # 최신 날짜부터
-    latest = records[0]["value"]
-    previous = records[1]["value"] if len(records) > 1 else None
+def _indicator(indicator: dict, date_from: Optional[str]) -> dict:
+    """기간 시작 시점 값(date_from 이전 최신, 이력보다 이르면 가장 오래된 값) vs 기간 끝 값.
+    시작과 끝이 같은 값이거나 기간이 없으면 직전값과 비교한다(월간 지표 발표 지연)."""
+    records = indicator["records"]  # 최신 날짜부터, date_to 이전만
+    end = records[0]
+    base = None
+    if date_from:
+        base = next((r for r in records if r["date"][:10] <= date_from), records[-1])
+    if base is None or base is end:
+        base = records[1] if len(records) > 1 else None
+    latest, base_value = end["value"], base["value"] if base else None
     direction = None
-    if latest is not None and previous is not None:
-        direction = "up" if latest > previous else "down" if latest < previous else "flat"
+    if latest is not None and base_value is not None:
+        direction = "up" if latest > base_value else "down" if latest < base_value else "flat"
     return {"name": indicator.get("indicator_name") or indicator["indicator_id"], "unit": indicator.get("unit"),
-            "frequency": indicator.get("frequency"), "latest": latest, "previous": previous,
-            "direction": direction, "date": records[0]["date"]}
+            "frequency": indicator.get("frequency"), "latest": latest, "base": base_value,
+            "direction": direction, "date": end["date"], "base_date": base["date"] if base else None}
 
 
-def summarize_for_comment(feature: str, items: list[dict], snapshots: dict[str, dict]) -> dict:
+def summarize_for_comment(feature: str, items: list[dict], snapshots: dict[str, dict],
+                          date_from: Optional[str] = None) -> dict:
     ok = [i for i in items if i["status"] == "ok"]
     # empty 종목은 이름만 알린다. 코멘트가 없는 숫자를 만들지 않게(5.1)
     summary: dict = {"feature": feature, "no_data": [i["company"] for i in items if i["status"] == "empty"]}
@@ -56,5 +64,5 @@ def summarize_for_comment(feature: str, items: list[dict], snapshots: dict[str, 
     elif feature == "disclosure":
         summary["companies"] = [_disclosure(i) for i in ok]
     else:
-        summary["indicators"] = [_indicator(ind) for i in ok for ind in i["data"]["indicators"] if ind.get("records")]
+        summary["indicators"] = [_indicator(ind, date_from) for i in ok for ind in i["data"]["indicators"] if ind.get("records")]
     return summary

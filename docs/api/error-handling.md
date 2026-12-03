@@ -74,7 +74,8 @@
 | `evidence_unavailable` | 토론 첫 근거 조회(`get_agent_context`)가 결과 없이 실패 | `data_collected` | 도구 로그 `도구 실패: get_agent_context` |
 | `compare_not_supported` | 비교 모드 연결(#127) 전 임시 | `precheck` | (#127에서 없어짐) |
 | `insufficient_history` | 시뮬레이션 수익률 이력 부족 | `simulation_started` | 시뮬레이션 로그 |
-| `internal_error` | 시뮬레이션이 그 밖의 오류 결과를 돌려줌. #169 이후에는 시뮬레이션 안의 데이터 조회 실패도 여기예요(계약 `SimulationFailure.error_code`에 `upstream_unavailable`이 없어서, Q3) | `simulation_started` | 시뮬레이션 로그 (조회 실패는 `message` 문구로 구분) |
+| `upstream_unavailable` | 시뮬레이션 안의 데이터 조회(도구 레지스트리) 실패. 계약 `SimulationFailure.error_code`에 #169에서 추가 | `simulation_started` | 도구 로그 `도구 실패`, Langfuse 도구 span |
+| `internal_error` | 시뮬레이션이 그 밖의 오류 결과를 돌려줌 | `simulation_started` | 시뮬레이션 로그 |
 | `no_handler` | 워커에 등록되지 않은 `job_type` (배포 실수) | `null` | 워커 로그 |
 
 원인별 집계를 SQL로 해야 할 때가 오면 `agent_error`를 예외의 `AppError.code`로 나누는 것을 검토합니다(#153 리뷰). 그전에는 로그의 예외 종류로 봅니다.
@@ -139,4 +140,3 @@
 | --- | --- | --- |
 | Q1 | 공통 오류 화면의 버튼 문구와 `fix_input`(없는 job) 처리 | FE (PR-11, #130) |
 | Q2 | 시뮬레이션 `no_data` 거절에 대안 3개가 필요한지 (계약 정책상 필수라 지금은 채움) | 팀 |
-| Q3 | 계약 `SimulationFailure.error_code`에 `upstream_unavailable`을 더할지. 더하면 1.1의 3번과 맞고 3.2 `internal_error` 줄에서 조회 실패를 뺍니다. 화면은 어느 쪽이든 2.1 공통 job 실패(다시 시도) | 팀 (#169) |

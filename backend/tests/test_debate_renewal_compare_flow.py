@@ -33,8 +33,9 @@ def _resp(payload):
 class FakeLLM:
     """Bull 주장 근거는 그 종목 첫 근거 id. Judge는 judge_axes 축과 두 종목 판정을 낸다."""
 
-    def __init__(self, judge_axes, bull_text="주장", bull_ev=None, fail_bull_for=None):
+    def __init__(self, judge_axes, bull_text="주장", bull_ev=None, fail_bull_for=None, fix=False, fail_fix_for=None):
         self.judge_axes, self.bull_text, self.bull_ev, self.fail_bull_for = judge_axes, bull_text, bull_ev, fail_bull_for
+        self.fix, self.fail_fix_for = fix, fail_fix_for  # 수정 요청 때 실제 근거 id로 고침 / 그 종목은 수정 호출 실패
         self.calls, self.judge_prompt = [], ""
         self.chat = SimpleNamespace(completions=SimpleNamespace(create=self._create))
 
@@ -42,7 +43,10 @@ class FakeLLM:
         name = kw["response_format"]["json_schema"]["name"]
         user = kw["messages"][-1]["content"]
         self.calls.append(name)
-        ev = self.bull_ev or re.search(r"\[(S\d+)\]", user).group(1)
+        retry = "직전 출력에" in user
+        if retry and self.fail_fix_for and f"({self.fail_fix_for}," in kw["messages"][1]["content"]:
+            raise RuntimeError("fix down")
+        ev = self.bull_ev if self.bull_ev and not (retry and self.fix) else re.findall(r"\[(S\d+)\]", kw["messages"][1]["content"])[-1]
         if name == "BullOutput" and self.fail_bull_for and f"({self.fail_bull_for}," in user:
             raise RuntimeError("bull down")
         if name == "BullOutput":
@@ -76,6 +80,8 @@ async def _run(agendas, llm=None, rows=None, events=None, seen=None, trace_id="t
             seen.append((company.ticker, agenda, query))
         if company.ticker in fail_fetch:
             raise LookupError(f"fetch down {company.ticker}")
+        if query == "주장":  # 근거 부족 루프의 보완 검색(Claim 문장)
+            return [_doc(f"gap-{company.ticker}")]
         got = (rows or {}).get((company.ticker, agenda))
         return got if got is not None else [_doc(f"{company.ticker}-{agenda.value}")]
 
@@ -220,3 +226,34 @@ async def test_rejects_wrong_companies_for_compare(companies):
     with pytest.raises(ValueError):
         await run_debate(query="q", companies=companies, precheck=_pre([A.VALUATION]), fetch_evidence=fetch,
                          trace_id="t", data_as_of=None)
+
+
+async def test_gap_loop_adds_gap_fill_evidence_and_fix_keeps_claims():
+    seen = []
+    run, llm = await _run([A.VALUATION], llm=FakeLLM([A.VALUATION], bull_ev="S99", fix=True), seen=seen)
+    assert run.repaired and run.removed_claim_ids == [] and run.l1.ok
+    assert {t for t, _, q in seen if q == "주장"} == {"005930", "000660"}  # 종목마다 자기 Claim 문장으로 보완 검색
+    assert sum(e.evidence_source == "gap_fill" for e in run.result.evidence) == 2
+    assert llm.calls.count("JudgeCompareOutput") == 2
+
+
+async def test_repair_failure_keeps_previous_output_and_drops_claims():
+    llm = FakeLLM([A.VALUATION], bull_ev="S99", fix=True, fail_fix_for="000660")
+    run, _ = await _run([A.VALUATION], llm=llm)
+    assert run.result.meta.mode == "compare"  # 수정 단계 실패는 단일로 바꾸지 않는다
+    assert sorted(run.removed_claim_ids) == ["000660-valuation-B1", "000660-valuation-R1"]
+
+
+def test_compare_repair_targets_maps_paths():
+    from agents.debate_renewal.validation.l1 import Issue, L1Report
+    from agents.debate_renewal.validation.repair import compare_repair_targets
+
+    report = L1Report(issues=[
+        Issue(code="no_evidence", path="comparison.axes[1].per_company[000660].bull.claims[0].evidence_ids"),
+        Issue(code="bad_bull_claim_ref", path="comparison.axes[0].per_company[005930].bear.bull_claim_ref"),
+        Issue(code="forbidden_phrase", path="comparison.axes[0].axis_verdict.reason"),
+        Issue(code="unresolved_placeholder", path="judge.per_company_verdict[005930].final_brief"),
+        Issue(code="duplicate_claim_id", path="comparison.axes[0].per_company[005930].bull.claims[0]"),
+    ])
+    bull, bear, judge = compare_repair_targets(report, [A.VALUATION, A.RISK])
+    assert list(bull) == [("000660", A.RISK)] and list(bear) == [("005930", A.VALUATION)] and len(judge) == 2

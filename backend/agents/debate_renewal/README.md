@@ -17,7 +17,8 @@
 | Bull·Bear·Judge 프롬프트 v3 (`prompts/`, 메시지 조립·strict 출력 스키마) | 완료 (테스트 13개) — LLM 호출은 run_debate 연동 때 |
 | Solar 호출 클라이언트 (`llm.py`, strict json_schema + Pydantic 검증, 형식 오류 1회 재요청) | 완료 (테스트 11개) |
 | 단일 모드 `run_debate` (`service.py`: 근거 → 아젠다별 Bull→Bear 병렬 → Judge → DebateResult → L1, 이벤트 emit 주입) | 완료 (테스트 11개, 실데이터 2종목 확인) |
-| 근거 부족 루프, 비교 모드 실행, 2라운드 프롬프트 | 예정 |
+| 비교 모드 보조 규칙 (`comparison.py`: 근거 기준일·격차 경고 30일·대칭 검색 질문·재무 기준 불일치, #127 5–8번) | 완료 (테스트 7개). 실행 흐름 연결은 #127 1–4·9–11번 확정 뒤 |
+| 비교 모드 실행, 2라운드 프롬프트 | 예정 |
 
 ## 실행
 

@@ -64,6 +64,8 @@ def _build_interpretation(
 
     for what_if in mc_result.get("what_if", []):
         impact = what_if["impact_pct"]
+        if impact is None:   # 베타가 없는 변수(기준금리·소비자물가)는 영향 크기를 말하지 않는다
+            continue
         variable_name = {
             "BASE_RATE_KR_up": "기준금리 인상",
             "BASE_RATE_KR_down": "기준금리 인하",
@@ -104,6 +106,9 @@ def _build_risk_card(
             "variable": w["variable"],
             "direction": w["direction"],
             "impact_pct": w["impact_pct"],
+            "impact_ci95": w.get("impact_ci95"),
+            "direction_uncertain": w.get("direction_uncertain"),
+            "note": w.get("note"),
         }
         for w in mc_result.get("what_if", [])
     ]
@@ -154,11 +159,19 @@ def package_result(
                     "direction": w["direction"],
                     "paths": w["result"]["percentile_paths"],
                 }
-                for w in mc_result.get("what_if", [])
+                for w in mc_result.get("what_if", []) if w.get("result")
             ],
         },
         "interpretation": _build_interpretation(mc_result, tone, ticker),
         "risk_card": _build_risk_card(mc_result, tone, risk_factors),
+        # 새 엔진의 분위수·위험 지표·재현 정보(결과 모양 개편 전까지 덧붙여 둠)
+        "distribution": {
+            "median_return_pct": round(base["median_return_pct"], 2),
+            "quantiles_pct": {k: round(v, 2) for k, v in base["quantiles_pct"].items()},
+            "var95_pct": round(base["var95_pct"], 2),
+            "drop10_probability": round(base["drop10_probability"] * 100, 1),
+        },
+        "model": mc_result.get("model"),
         "user_profile": {
             "risk_profile": risk_profile,
             "investment_goal": user_context.get("investment_goal"),
@@ -166,66 +179,3 @@ def package_result(
     }
 
 
-if __name__ == "__main__":
-    import argparse
-    import json
-
-    from agents.simulation.data_collector import collect_simulation_inputs, DEFAULT_B_DB_PATH
-    from agents.simulation.preprocessor import build_feature_table
-    from agents.simulation.model import get_or_train_model, predict_distribution, apply_shock
-    from agents.simulation.risk_classifier import classify_risk_factors
-    from agents.simulation.monte_carlo import run_monte_carlo, N_PATHS
-
-    parser = argparse.ArgumentParser(description="Simulation Agent 결과 패키징 테스트")
-    parser.add_argument("--ticker", default="005930")
-    parser.add_argument("--user-id", default="u1")
-    parser.add_argument("--db-path", default=DEFAULT_B_DB_PATH)
-    parser.add_argument("--sequence-length", type=int, default=15)
-    parser.add_argument("--horizon", type=int, default=7)
-    parser.add_argument("--epochs", type=int, default=30)
-    args = parser.parse_args()
-
-    logging.basicConfig(level=logging.INFO)
-
-    raw = collect_simulation_inputs(ticker=args.ticker, user_id=args.user_id, db_path=args.db_path)
-    table = build_feature_table(raw["price_data"], raw["macro_data"])
-    current_price = float(raw["price_data"]["latest"]["current_price"])
-
-    macro_agenda = {
-        "bull_summary": "환율 상승이 수출에 긍정적",
-        "bull_arguments": "원달러 환율 상승으로 수출 채산성 개선",
-        "bear_summary": "금리 인상 우려",
-        "bear_arguments": "기준금리 추가 인상 시 투자심리 위축 우려",
-    }
-    risk_factors = classify_risk_factors(macro_agenda=macro_agenda)
-
-    model = get_or_train_model(
-        ticker=args.ticker, feature_table=table,
-        sequence_length=args.sequence_length, horizon=args.horizon,
-        epochs=args.epochs, force_retrain=True,
-    )
-    base_pred = predict_distribution(model, table, sequence_length=args.sequence_length)
-
-    shock_preds = []
-    for rf in risk_factors:
-        shocked = apply_shock(table, rf["variable"], rf["direction"])
-        shock_pred = predict_distribution(model, shocked, args.sequence_length)
-        shock_preds.append({"variable": rf["variable"], "direction": rf["direction"], "prediction": shock_pred})
-
-    mc_result = run_monte_carlo(
-        base_prediction=base_pred,
-        current_price=current_price,
-        shock_predictions=shock_preds if shock_preds else None,
-        horizon=args.horizon,
-    )
-
-    final = package_result(
-        ticker=args.ticker,
-        mc_result=mc_result,
-        user_context=raw["user_context"],
-        risk_factors=risk_factors,
-        current_price=current_price,
-    )
-
-    output = {k: v for k, v in final.items() if k != "chart_data"}
-    print(json.dumps(output, ensure_ascii=False, indent=2))

@@ -27,6 +27,7 @@ from agents.debate_renewal.comparison import query_for
 from agents.debate_renewal.contracts import AgendaId, DataTier, PrecheckResult
 from agents.debate_renewal.evidence import EvidencePool
 from agents.debate_renewal.llm import LLMOutputInvalidError, complete_structured
+from agents.debate_renewal.prompts.templates import AGENDA_GUIDE
 from agents.debate_renewal.prompts import (
     PROMPT_VERSION, JudgeCompareOutput, bear_messages, bull_messages, judge_compare_messages, to_compare,
 )
@@ -163,5 +164,5 @@ def _prefixed(out, ticker: str, agenda: AgendaId):
 async def _role_completed(send, emit, ticker: str, role: str, agenda: AgendaId, claims) -> None:
     for c in claims:
         await send(emit, "claim_completed", {"ticker": ticker, "role": role, "agenda_id": agenda.value,
-                                             "claim": c.model_dump(mode="json")})
+                                             "agenda_title": AGENDA_GUIDE[agenda][0], "claim": c.model_dump(mode="json")})
     await send(emit, f"{role}_completed", {"ticker": ticker, "agenda_id": agenda.value, "claim_count": len(claims)})

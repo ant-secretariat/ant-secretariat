@@ -123,6 +123,7 @@ async def test_events_carry_ticker_and_job_wide_events_once():
             assert p["ticker"] in ("005930", "000660")
     claim = next(p for e, p in events if e == "claim_completed" and p["ticker"] == "005930")
     assert claim["claim"]["claim_id"] == "005930-valuation-B1" and claim["role"] == "bull"
+    assert claim["agenda_title"] == "실적 및 밸류에이션"  # 단일 모드와 같은 키(#178)
 
 
 async def test_ticker_placeholder_is_filled():

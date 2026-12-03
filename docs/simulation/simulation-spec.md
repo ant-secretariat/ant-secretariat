@@ -142,11 +142,12 @@ async def run_simulation(
 ) -> SimulationResult      # 결과만 돌려줌. 진행 이벤트·상태 전환은 작업 워커가 맡음
 ```
 
-- 이 모양(`debate_job_id`, `as_of`, 결과만 돌려줌)과 job 상태 4가지는 **계약 draft.6(#99)에서 바꿉니다.** 지금 main 계약서는 아직 `run_simulation(ticker, user_id, job_id)`입니다.
+- 이 모양(`debate_job_id`, `as_of`, 결과만 돌려줌)은 계약 `RunSimulationInput`(draft.6, #99)과 같습니다. 워커는 토론 job ID와 기준일만 넘기고, 토론 결과는 시뮬레이션이 직접 읽습니다.
 - 데이터는 도구 레지스트리로 조회합니다. 조회가 실패하면 "데이터 없음"으로 바꾸지 않고 실패로 처리합니다.
 - `get_agent_context`는 `intent` 없이 부릅니다. 시세·지수·매크로 전체가 필요하기 때문입니다.
 - 토론 결과에서 아젠다를 **순서가 아니라 ID로** 꺼냅니다. 아젠다 순서는 precheck 선택 순서라 매번 달라집니다.
 - 시뮬레이션은 단일 모드 토론만 대상이라 단일 모드 결과(`DebateResult.agendas`)만 봅니다. 비교 모드(`comparison`)는 보지 않습니다.
+- 리스크 분류기에는 두 아젠다의 Bull·Bear 주장 문장을 넘깁니다. 분류기 호출의 모델·토큰은 Langfuse에 `llm:simulation_risk_classifier`로 남기고, 프롬프트·응답 내용은 넣지 않습니다.
 
 ```python
 agendas = {a["id"]: a for a in load_debate_result(debate_job_id)["agendas"]}  # 토론 결과 AgendaResult.id
@@ -313,7 +314,7 @@ main의 에이전트 코드(`backend/agents/simulation/`)는 아직 v1입니다.
 | 에이전트를 LSTM에서 파라미터 + 경로 생성 방식으로 교체(출발점 갱신 포함), 시나리오는 민감도 표로(8절) | 수경 | ✅ #146 |
 | 결과 모양 개편(계약 `SimulationResult`·`SimulationFailure`), 요약만 저장 | 수경 | ✅ #164 |
 | 도구 레지스트리로 데이터 조회(파라미터는 토론 기준일 이전 가장 최근 `as_of`), `historical_volatility_1m` 채우기 | 수경 | 🟡 리뷰 중 |
-| 호출 모양 변경(`debate_job_id`로 토론 매크로·리스크 아젠다 직접 읽기), 분류기 토큰 기록 | 수경 | ❌ 다음 PR |
+| 호출 모양 변경(`debate_job_id`로 토론 매크로·리스크 아젠다 직접 읽기), 분류기 토큰 기록 | 수경 | 🟡 리뷰 중 |
 | 시뮬레이션 묶음에 지수·파라미터 기준일 추가 | 수경 | ✅ #134 |
 | 시뮬레이션 job, 버튼 엔드포인트, 시뮬레이션 가능 여부 내려 주기 | 태은 | ✅ #154(#161로 main 반영) |
 | 토론 결과에 아젠다 ID(`macro`, `risk`) 저장 | 유민 | ✅ `AgendaResult.id` |

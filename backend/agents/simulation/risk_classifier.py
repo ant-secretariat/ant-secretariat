@@ -8,6 +8,7 @@ from dotenv import load_dotenv
 from openai import OpenAI
 
 from agents.simulation.preprocessor import MACRO_INDICATORS
+from observability.tracing import record_generation
 
 load_dotenv(Path(__file__).resolve().parents[2] / ".env")
 logger = logging.getLogger(__name__)
@@ -116,6 +117,7 @@ def classify_risk_factors(
             temperature=0,
         )
         raw_text = response.choices[0].message.content.strip()
+        _record_usage(response)
     except Exception as e:
         logger.error("리스크 분류 LLM 호출 실패: %s", e)
         return []
@@ -138,6 +140,14 @@ def classify_risk_factors(
         logger.warning("일부 리스크 요인이 허용 범위를 벗어나 제외되었습니다: %s", risk_factors)
 
     return validated
+
+
+def _record_usage(response) -> None:
+    """분류기 호출의 모델·토큰을 Langfuse에 남긴다(오케스트레이터 기획서 9장). 프롬프트·응답 내용은 넣지 않는다."""
+    usage = getattr(response, "usage", None)
+    record_generation("llm:simulation_risk_classifier", model=getattr(response, "model", None) or CLASSIFIER_MODEL,
+                      input_tokens=getattr(usage, "prompt_tokens", None),
+                      output_tokens=getattr(usage, "completion_tokens", None))
 
 
 if __name__ == "__main__":

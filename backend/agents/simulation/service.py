@@ -1,8 +1,10 @@
 """Simulation Agent(Agent G) 진입점.
 
-파이프라인: 리스크 분류(risk_classifier) → GJR-GARCH + FHS 경로와 시나리오(monte_carlo) → 결과(result_packager).
+파이프라인: 토론 결과의 매크로·리스크 아젠다 → 리스크 분류(risk_classifier) → GJR-GARCH + FHS 경로와 시나리오(monte_carlo) → 결과(result_packager).
 결과는 계약 RunSimulationOutput(SimulationResult 또는 SimulationFailure)이다. 진행 이벤트·상태 전환은 작업 워커가 맡는다.
 
+- 호출 모양은 계약 RunSimulationInput(ticker, user_id, debate_job_id, as_of). 토론 결과는 debate_job_id로 직접 읽고,
+  아젠다는 순서가 아니라 ID(macro, risk)로 꺼낸다(기획서 3-2절). 주장이 하나도 없는 아젠다는 없는 것과 같다.
 - 사용자 성향은 읽지 않는다. 결과에 성향별 문장이 없어서(계약) 필요가 없고, 온보딩 전 사용자도 그대로 돈다.
 - 데이터는 도구 레지스트리(invoke, caller="simulation")로 기준일(as_of)까지만 읽는다. 조회 실패는 "데이터 없음"으로
   바꾸지 않고 실패(internal_error, 데이터 조회 실패 문구)로 끝낸다. 계약 SimulationFailure.error_code에 upstream_unavailable이 없다.
@@ -29,13 +31,15 @@ UPSTREAM_ERROR_MESSAGE = "데이터를 불러오지 못해 시뮬레이션을 �
 async def run_simulation(
     ticker: str,
     user_id: str,
-    agenda_2: dict,
+    debate_job_id: str,
     as_of: str | None = None,
     *,
     invoke=None,
+    load_debate_result=None,
 ) -> dict:
     """as_of: 시뮬레이션 기준일(토론 job의 data_as_of). 없으면 오늘(KST). 그날 이전 가장 최근 파라미터를 쓴다.
-    user_id는 호출 기록용으로만 받는다. invoke: 도구 레지스트리(없으면 tools.registry.invoke)."""
+    user_id는 호출 기록용으로만 받는다. invoke: 도구 레지스트리(없으면 tools.registry.invoke).
+    load_debate_result: 토론 job ID → 토론 결과(없으면 job_store에서 읽음)."""
     if invoke is None:
         import tools.specs  # noqa: F401  도구 등록
         from tools.registry import invoke
@@ -45,7 +49,9 @@ async def run_simulation(
 
     logger.info("[G] run_simulation 시작 - ticker=%s, user_id=%s, as_of=%s", ticker, user_id, as_of)
     try:
-        risk_factors = classify_risk_factors(macro_agenda=agenda_2)
+        debate_result = (load_debate_result or _load_debate_result)(debate_job_id)
+        macro_agenda, risk_agenda = debate_agendas(debate_result)
+        risk_factors = classify_risk_factors(macro_agenda=macro_agenda, risk_agenda=risk_agenda)
         logger.info("[G] 분류된 리스크 요인: %s", risk_factors)
         inputs = await fetch_engine_inputs(ticker, as_of, invoke)
         mc_result = run_monte_carlo(ticker=ticker, as_of=as_of, risk_factors=risk_factors, inputs=inputs)
@@ -65,6 +71,30 @@ async def run_simulation(
         return failure(ticker, "internal_error", INTERNAL_ERROR_MESSAGE)
 
 
+def _load_debate_result(debate_job_id: str) -> dict:
+    from functions import job_store
+
+    return job_store.get_job(debate_job_id).get("result") or {}
+
+
+def _has_claims(agenda: dict | None) -> bool:
+    return bool(agenda and (agenda["bull"]["claims"] or agenda["bear"]["claims"]))
+
+
+def _classifier_input(agenda: dict) -> dict:
+    """AgendaResult → 리스크 분류기 입력(Bull 주장·Bear 반박 문장)."""
+    return {"bull_arguments": " ".join(c["text"] for c in agenda["bull"]["claims"]),
+            "bear_arguments": " ".join(c["text"] for c in agenda["bear"]["claims"])}
+
+
+def debate_agendas(debate_result: dict | None) -> tuple[dict | None, dict | None]:
+    """토론 결과(단일 모드 DebateResult)에서 매크로·리스크 아젠다를 ID로 꺼낸다. 없거나 주장이 0개면 None.
+    둘 다 None이면 리스크 분류를 건너뛰고 시나리오 없이 기본 분포만 낸다."""
+    agendas = {a["id"]: a for a in (debate_result or {}).get("agendas") or []}
+    return tuple(_classifier_input(a) if _has_claims(a) else None
+                 for a in (agendas.get("macro"), agendas.get("risk")))
+
+
 async def _historical_volatility_1m(ticker: str, as_of: str, invoke):
     """데이터 에이전트의 최근 1개월 실현 변동성(연율, 소수). 비교용이라 못 구하면 None."""
     snapshot = await invoke("get_derived_snapshot", {"ticker": ticker, "as_of": as_of}, caller="simulation")
@@ -82,17 +112,12 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Agent G 전체 파이프라인 테스트")
     parser.add_argument("--ticker", default="005930")
     parser.add_argument("--user-id", default="u1")
+    parser.add_argument("--debate-job-id", required=True)
     parser.add_argument("--as-of", default=None)
     args = parser.parse_args()
 
     logging.basicConfig(level=logging.INFO)
 
-    agenda_2 = {
-        "bull_summary": "환율 상승이 수출에 긍정적",
-        "bull_arguments": "원달러 환율 상승으로 수출 채산성 개선",
-        "bear_summary": "금리 인상 우려",
-        "bear_arguments": "기준금리 추가 인상 시 투자심리 위축 우려",
-    }
-    output = asyncio.run(run_simulation(ticker=args.ticker, user_id=args.user_id, agenda_2=agenda_2,
+    output = asyncio.run(run_simulation(ticker=args.ticker, user_id=args.user_id, debate_job_id=args.debate_job_id,
                                         as_of=args.as_of))
     print(json.dumps({k: v for k, v in output.items() if k != "fan_chart"}, ensure_ascii=False, indent=2))

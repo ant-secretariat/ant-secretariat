@@ -6,7 +6,7 @@
 from __future__ import annotations
 
 import json
-from typing import Optional, Sequence
+from typing import Mapping, Optional, Sequence
 
 from agents.debate_renewal.contracts import AgendaId
 from agents.debate_renewal.prompts import templates as T
@@ -80,7 +80,9 @@ def judge_single_messages(company: CompanyMeta, debates: Sequence[tuple[AgendaId
 
 
 def judge_compare_messages(order: Sequence[CompanyMeta], axes: Sequence[tuple[AgendaId, dict[str, CompanyDebate]]],
-                           evidence: Sequence[Evidence], profile: UserProfile) -> Messages:
+                           evidence: Sequence[Evidence], profile: UserProfile,
+                           notes: Optional[Mapping[AgendaId, str]] = None) -> Messages:
+    """`notes`: 축마다 Judge에게 줄 한 줄(예: 두 종목 재무 기준이 다름, #127 8번). 축 제목 바로 아래에 넣는다."""
     if len(order) != 2 or order[0].ticker == order[1].ticker:
         raise ValueError("비교 모드는 서로 다른 두 종목이어야 한다")
     tickers = [c.ticker for c in order]
@@ -89,7 +91,8 @@ def judge_compare_messages(order: Sequence[CompanyMeta], axes: Sequence[tuple[Ag
         if set(per) != set(tickers):
             raise ValueError(f"{agenda_id.value} 축에 두 종목 토론이 모두 있어야 한다")
         parts = [f"### {_company(c)}\nBull: {_claims(per[c.ticker].bull)}\nBear: {_claims(per[c.ticker].bear)}" for c in order]
-        blocks.append(f"## 축: {_agenda(agenda_id)}\n" + "\n".join(parts))
+        note = f"(주의: {notes[agenda_id]})\n" if notes and agenda_id in notes else ""
+        blocks.append(f"## 축: {_agenda(agenda_id)}\n{note}" + "\n".join(parts))
     user = (f"[비교 종목] (제시 순서는 무작위) {' / '.join(_company(c) for c in order)}\n\n[근거]\n{_evidence(evidence)}"
             "\n\n[축별 토론]\n" + "\n\n".join(blocks)
             + f"\n\n{_profile(profile)}\n\n축마다 axis_verdicts(stronger: {tickers[0]} / {tickers[1]} / tie)를 쓰고,"

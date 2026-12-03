@@ -10,20 +10,26 @@
 - 진행 이벤트: 종목별 이벤트(`data_collected`·`claim_completed`·`bull_completed`·`bear_completed`)에 `payload.ticker`(ADR 0009).
 - `data_richness`는 두 종목 모두 `report`일 때만 `rich`(#127 11번).
 
-이 PR(비교 모드 PR 1)에서 아직 하지 않는 것:
-- 한 종목 실패 → 성공한 종목의 단일 분석으로 전환, 비교할 축이 없을 때 전환(#127 2–4번), `as_of_dates`·격차 경고·
-  재무 기준 불일치 한 줄(#127 5–8번)은 PR 2. 지금은 종목 하나라도 실패하면 단일 모드처럼 토론 전체가 실패한다.
-- 근거 부족 루프·1회 수정은 PR 3. 지금은 L1에 걸린 Claim을 바로 뺀다.
+- 실패는 종목 단위로 가둔다(#127 3번). 한 종목의 근거 조회(`evidence_unavailable` 포함)나 Bull·Bear가 실패하면
+  성공한 종목의 단일 분석으로 바꾸고 `scope.selection_reason` 앞에 한 줄로 알린다(#127 2번). 두 종목 모두 실패하거나
+  Judge가 실패하면 토론 실패. 비교할 축이 없고 한쪽만 근거가 있으면 그 종목 단일 분석, 둘 다 없으면
+  `NoComparableAxisError`(조회 실패와 구분, #127 4번).
+- 축마다 `as_of_dates`(종목별 근거 기준일)·`as_of_gap_warning`(30일 초과), 재무 기준이 다르면 Judge 입력에 한 줄(#127 5–8번).
+
+아직 하지 않는 것: 비교 모드 근거 부족 루프·1회 수정(PR 3). 지금은 L1에 걸린 Claim을 바로 뺀다.
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 import random
 from datetime import datetime
-from typing import Any, Optional
+from typing import Any, Mapping, Optional
 from zoneinfo import ZoneInfo
 
-from agents.debate_renewal.comparison import query_for
+from agents.debate_renewal.comparison import (
+    BASIS_MISMATCH_NOTE, as_of_gap_warning, evidence_as_of, financial_basis_differs, query_for,
+)
 from agents.debate_renewal.contracts import AgendaId, DataTier, PrecheckResult
 from agents.debate_renewal.evidence import EvidencePool
 from agents.debate_renewal.llm import LLMOutputInvalidError, complete_structured
@@ -44,7 +50,7 @@ KST = ZoneInfo("Asia/Seoul")
 
 
 class NoComparableAxisError(RuntimeError):
-    """두 종목 모두 근거가 있는 축이 하나도 없음. PR 2에서 근거가 있는 종목의 단일 분석으로 바꾼다(#127 4번)."""
+    """두 종목 모두 근거가 하나도 없음. 근거 조회 실패와 구분하려고 따로 둔다(#127 4번, 드문 경우라 로그로 먼저 본다)."""
 
 
 def presentation_order(companies: list[CompanyMeta], trace_id: str) -> list[CompanyMeta]:
@@ -58,22 +64,69 @@ def not_comparable_reason(missing: list[CompanyMeta]) -> str:
     return f"{names}의 이 축 근거가 없어 비교하지 않는다"
 
 
+def fallback_note(kept: CompanyMeta, dropped: CompanyMeta, failed: bool) -> str:
+    """단일 전환 고지. `scope.selection_reason` 앞에 붙인다(#127 2번, 새 칸·사유 코드 없음)."""
+    why = "분석에 실패해" if failed else "비교할 근거가 없어"
+    return f"{dropped.company} {why} {kept.company}만 분석했어요."
+
+
+async def _isolated(coros: list) -> list:
+    """종목 단위로 실패를 가둔다: 한 종목의 실패가 다른 종목 작업을 취소하지 않는다(#127 3번).
+    종목 안의 작업은 `_all`(TaskGroup)이라 그 종목 안에서는 하나가 실패하면 나머지를 취소한다."""
+    return list(await asyncio.gather(*coros, return_exceptions=True))
+
+
 async def run_compare(*, query: str, companies: list[CompanyMeta], precheck: PrecheckResult, fetch_evidence,
                       trace_id: str, data_as_of: Optional[str], profile: UserProfile, emit, llm_client: Any,
                       mentions: Any = None):
     # 순환 import를 피하려고 함수 안에서 가져온다(service가 이 모듈을 부른다)
-    from agents.debate_renewal.service import DebateRun, _all, _call, _filled, _send, _usage
+    from agents.debate_renewal.service import DebateRun, _all, _call, _filled, _send, _usage, run_single
 
     agendas = list(precheck.allowed_agendas)
     tickers = [c.ticker for c in companies]
     usage: list[dict] = []
 
-    # 1. 대칭 검색: 축마다 같은 질문(상대 표기만 지움)으로 두 종목을 검색한다
     queries = {c.ticker: query_for(query, c.ticker, mentions or []) for c in companies}
-    keys = [(c, a) for c in companies for a in agendas]
-    fetched = await _all([fetch_evidence(c, a, queries[c.ticker], data_as_of) for c, a in keys])
+
+    async def single(kept: CompanyMeta, dropped: CompanyMeta, failed: bool, bundles: dict):
+        """성공한 종목의 단일 분석으로 바꾼다. 이미 받은 근거는 다시 조회하지 않는다."""
+        logger.warning("debate compare fallback trace_id=%s kept=%s dropped=%s failed=%s",
+                       trace_id, kept.ticker, dropped.ticker, failed)
+
+        async def cached(c, a, q, as_of):
+            hit = bundles.get(a) if q == queries[kept.ticker] else None
+            return hit if hit is not None else await fetch_evidence(c, a, q, as_of)
+
+        note = fallback_note(kept, dropped, failed)
+        pre = precheck.model_copy(update={"mode": "single",
+                                          "selection_reason": f"{note} {precheck.selection_reason}".strip()})
+        return await run_single(query=queries[kept.ticker], company=kept, precheck=pre, fetch_evidence=cached,
+                                trace_id=trace_id, data_as_of=data_as_of, profile=profile, emit=emit,
+                                llm_client=llm_client)
+
+    def survivor(outcomes: list):
+        """두 종목 결과 중 실패를 본다. 둘 다 실패면 첫 실패를 올리고(job failed), 하나면 (성공, 실패) 종목."""
+        errors = [o for o in outcomes if isinstance(o, BaseException)]
+        if len(errors) == 2:
+            raise errors[0]
+        if errors:
+            i = 0 if isinstance(outcomes[1], BaseException) else 1
+            logger.warning("debate compare company failed trace_id=%s ticker=%s error=%s",
+                           trace_id, companies[1 - i].ticker, type(errors[0]).__name__)
+            return companies[i], companies[1 - i]
+        return None
+
+    # 1. 대칭 검색: 축마다 같은 질문(상대 표기만 지움)으로 두 종목을 검색한다. 종목 단위로 실패를 가둔다
+    async def fetch_all(c: CompanyMeta) -> list:
+        return await _all([fetch_evidence(c, a, queries[c.ticker], data_as_of) for a in agendas])
+
+    got = await _isolated([fetch_all(c) for c in companies])
+    raw = {c.ticker: dict(zip(agendas, g)) for c, g in zip(companies, got) if not isinstance(g, BaseException)}
+    split = survivor(got)
+    if split:
+        return await single(*split, failed=True, bundles=raw[split[0].ticker])
     pool = EvidencePool()
-    contexts = {(c.ticker, a): from_bundle(f) for (c, a), f in zip(keys, fetched)}
+    contexts = {(t, a): from_bundle(f) for t, by in raw.items() for a, f in by.items()}
     ev_by: dict[tuple[str, AgendaId], list[Evidence]] = {k: pool.add(ctx.rows) for k, ctx in contexts.items()}
     values = {f"{t}.{m}": v for (t, _), ctx in contexts.items() for m, v in ctx.metrics.items()}
     for (t, a), ctx in contexts.items():
@@ -89,11 +142,15 @@ async def run_compare(*, query: str, companies: list[CompanyMeta], precheck: Pre
 
     missing = {a: [c for c in companies if not ev_by[(c.ticker, a)]] for a in agendas}
     comparable = [a for a in agendas if not missing[a]]
-    if not comparable:
-        logger.warning("debate compare no comparable axis trace_id=%s tickers=%s", trace_id, tickers)
+    if not comparable:  # 한쪽만 근거가 있으면 그 종목 단일 분석(#127 4번)
+        has = [c for c in companies if any(ev_by[(c.ticker, a)] for a in agendas)]
+        if len(has) == 1:
+            dropped = companies[1 - companies.index(has[0])]
+            return await single(has[0], dropped, failed=False, bundles=raw[has[0].ticker])
+        logger.warning("debate compare no evidence for both trace_id=%s tickers=%s", trace_id, tickers)
         raise NoComparableAxisError()
 
-    # 2. 종목·축끼리 병렬로 Bull → Bear
+    # 2. 종목·축끼리 병렬로 Bull → Bear. 종목 단위로 실패를 가둔다
     async def debate(c: CompanyMeta, a: AgendaId) -> CompanyDebate:
         ev, metric_ids = ev_by[(c.ticker, a)], [f"{c.ticker}.{m}" for m in contexts[(c.ticker, a)].metrics]
         own = {k: v for k, v in values.items() if k.startswith(f"{c.ticker}.")}  # 상대 종목 지표로 채우지 않는다
@@ -106,13 +163,22 @@ async def run_compare(*, query: str, companies: list[CompanyMeta], precheck: Pre
         await _role_completed(_send, emit, c.ticker, "bear", a, bear.claims)
         return CompanyDebate(bull=bull, bear=bear)
 
-    pairs = [(c, a) for a in comparable for c in companies]
-    debated = dict(zip([(c.ticker, a) for c, a in pairs], await _all([debate(c, a) for c, a in pairs])))
+    async def debate_all(c: CompanyMeta) -> list:
+        return await _all([debate(c, a) for a in comparable])
+
+    done = await _isolated([debate_all(c) for c in companies])
+    split = survivor(done)
+    if split:
+        return await single(*split, failed=True, bundles=raw[split[0].ticker])
+    debated = {(c.ticker, a): d for c, ds in zip(companies, done) for a, d in zip(comparable, ds)}
 
     # 3. 비교 Judge: 제시 순서 무작위
     axes_in = [(a, {t: debated[(t, a)] for t in tickers}) for a in comparable]
+    bundles = [[raw[t][a] for t in tickers] for a in comparable]
+    notes = {a: BASIS_MISMATCH_NOTE for a, (x, y) in zip(comparable, bundles)  # #127 8번
+             if isinstance(x, Mapping) and isinstance(y, Mapping) and financial_basis_differs(x, y)}
     judged = await complete_structured(
-        judge_compare_messages(presentation_order(companies, trace_id), axes_in, pool.all(), profile),
+        judge_compare_messages(presentation_order(companies, trace_id), axes_in, pool.all(), profile, notes),
         JudgeCompareOutput, client=llm_client)
     usage.append(_usage("judge", None, judged))
     verdicts, judge = to_compare(judged.output, profile)
@@ -124,10 +190,16 @@ async def run_compare(*, query: str, companies: list[CompanyMeta], precheck: Pre
         raise LLMOutputInvalidError()
     await _send(emit, "judge_completed", {})
 
-    axes = [ComparisonAxis(agenda_id=a, comparable=True, per_company={t: debated[(t, a)] for t in tickers},
-                           axis_verdict=verdicts[a]) if a in comparable else
-            ComparisonAxis(agenda_id=a, comparable=False, not_comparable_reason=not_comparable_reason(missing[a]))
-            for a in agendas]
+    def axis(a: AgendaId) -> ComparisonAxis:
+        dates = {t: evidence_as_of(contexts[(t, a)].rows) for t in tickers}  # #127 5·6번
+        dated = {"as_of_dates": {t: d for t, d in dates.items() if d}, "as_of_gap_warning": as_of_gap_warning(dates)}
+        if a not in comparable:
+            return ComparisonAxis(agenda_id=a, comparable=False, not_comparable_reason=not_comparable_reason(missing[a]),
+                                  **dated)
+        return ComparisonAxis(agenda_id=a, comparable=True, per_company={t: debated[(t, a)] for t in tickers},
+                              axis_verdict=verdicts[a], **dated)
+
+    axes = [axis(a) for a in agendas]
     result = DebateResult(
         meta=DebateMeta(
             trace_id=trace_id, data_as_of=data_as_of,

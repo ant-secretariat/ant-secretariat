@@ -8,6 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 from agents.debate_renewal.compare_flow import NoComparableAxisError, presentation_order
+from agents.debate_renewal.comparison import BASIS_MISMATCH_NOTE
 from agents.debate_renewal.contracts import AgendaId as A
 from agents.debate_renewal.contracts import DataTier, PrecheckResult
 from agents.debate_renewal.llm import LLMOutputInvalidError
@@ -32,8 +33,8 @@ def _resp(payload):
 class FakeLLM:
     """Bull 주장 근거는 그 종목 첫 근거 id. Judge는 judge_axes 축과 두 종목 판정을 낸다."""
 
-    def __init__(self, judge_axes, bull_text="주장", bull_ev=None):
-        self.judge_axes, self.bull_text, self.bull_ev = judge_axes, bull_text, bull_ev
+    def __init__(self, judge_axes, bull_text="주장", bull_ev=None, fail_bull_for=None):
+        self.judge_axes, self.bull_text, self.bull_ev, self.fail_bull_for = judge_axes, bull_text, bull_ev, fail_bull_for
         self.calls, self.judge_prompt = [], ""
         self.chat = SimpleNamespace(completions=SimpleNamespace(create=self._create))
 
@@ -42,6 +43,8 @@ class FakeLLM:
         user = kw["messages"][-1]["content"]
         self.calls.append(name)
         ev = self.bull_ev or re.search(r"\[(S\d+)\]", user).group(1)
+        if name == "BullOutput" and self.fail_bull_for and f"({self.fail_bull_for}," in user:
+            raise RuntimeError("bull down")
         if name == "BullOutput":
             return _resp({"claims": [{"claim_id": "B1", "text": self.bull_text, "claim_type": "event",
                                       "evidence_ids": [ev]}], "confidence": "mid"})
@@ -49,6 +52,12 @@ class FakeLLM:
             return _resp({"bull_claim_ref": "B1", "agreed_points": [], "confidence": "mid",
                           "claims": [{"claim_id": "R1", "text": "반박", "claim_type": "event", "evidence_ids": [ev]}]})
         self.judge_prompt = user
+        if name == "JudgeSingleOutput":  # 단일 전환
+            return _resp({"agenda_verdicts": [{"agenda_id": a.value, "winner": "neutral", "reason": "엇갈림",
+                                               "score": {"bull": 5, "bear": 5}} for a in self.judge_axes],
+                          "overall_verdict": {"stance": "neutral", "confidence": "mid", "bull_score": 5,
+                                              "bear_score": 5, "final_brief": "요약", "caution": "",
+                                              "points_to_check": []}})
         verdict = {"stance": "neutral", "confidence": "mid", "bull_score": 5, "bear_score": 5, "final_brief": "요약",
                    "caution": "", "points_to_check": []}
         return _resp({"axis_verdicts": [{"agenda_id": a.value, "stronger": "tie", "reason": "비슷함"} for a in self.judge_axes],
@@ -59,12 +68,14 @@ def _pre(agendas):
     return PrecheckResult(verdict="full", mode="compare", allowed_agendas=agendas, dictionary_version="t")
 
 
-async def _run(agendas, llm=None, rows=None, events=None, seen=None, trace_id="t-1"):
+async def _run(agendas, llm=None, rows=None, events=None, seen=None, trace_id="t-1", fail_fetch=()):
     llm = llm or FakeLLM(agendas)
 
     async def fetch(company, agenda, query, as_of):
         if seen is not None:
             seen.append((company.ticker, agenda, query))
+        if company.ticker in fail_fetch:
+            raise LookupError(f"fetch down {company.ticker}")
         got = (rows or {}).get((company.ticker, agenda))
         return got if got is not None else [_doc(f"{company.ticker}-{agenda.value}")]
 
@@ -101,9 +112,54 @@ async def test_axis_without_one_side_evidence_is_not_compared():
     assert run.l1.ok
 
 
-async def test_no_comparable_axis_raises():
+async def test_one_side_without_any_evidence_switches_to_single():
+    run, _ = await _run([A.VALUATION], rows={("005930", A.VALUATION): []})
+    r = run.result
+    assert r.meta.mode == "single" and [c.ticker for c in r.meta.companies] == ["000660"]
+    assert r.scope.selection_reason.startswith("삼성전자 비교할 근거가 없어 SK하이닉스만 분석했어요.")
+
+
+async def test_both_without_evidence_raises():
     with pytest.raises(NoComparableAxisError):
-        await _run([A.VALUATION], rows={("005930", A.VALUATION): []})
+        await _run([A.VALUATION], rows={("005930", A.VALUATION): [], ("000660", A.VALUATION): []})
+
+
+async def test_one_company_fetch_failure_switches_to_single_without_refetch():
+    seen = []
+    run, _ = await _run([A.VALUATION, A.RISK], seen=seen, fail_fetch=("000660",))
+    r = run.result
+    assert r.meta.mode == "single" and r.meta.ticker == "005930" and run.l1.ok
+    assert r.scope.selection_reason.startswith("SK하이닉스 분석에 실패해 삼성전자만 분석했어요.")
+    assert sum(t == "005930" for t, _, _ in seen) == 2  # 이미 받은 근거는 다시 조회하지 않는다
+    assert r.agendas[0].bull.claims[0].claim_id == "valuation-B1"  # 단일 모드 id 형식
+
+
+async def test_one_company_debate_failure_switches_to_single():
+    run, llm = await _run([A.VALUATION], llm=FakeLLM([A.VALUATION], fail_bull_for="000660"))
+    assert run.result.meta.mode == "single" and run.result.meta.ticker == "005930"
+    assert "JudgeCompareOutput" not in llm.calls and llm.calls[-1] == "JudgeSingleOutput"
+
+
+async def test_both_companies_failing_fails_the_run():
+    with pytest.raises(LookupError):
+        await _run([A.VALUATION], fail_fetch=("005930", "000660"))
+
+
+async def test_as_of_dates_and_gap_warning():
+    old = {**_doc("old"), "date": "2026-08-01"}
+    run, _ = await _run([A.VALUATION], rows={("000660", A.VALUATION): [old]})
+    ax = run.result.comparison.axes[0]
+    assert ax.as_of_dates == {"005930": "2026-10-29", "000660": "2026-08-01"} and ax.as_of_gap_warning
+
+
+async def test_financial_basis_mismatch_adds_judge_note():
+    def bundle(chunk, fs):
+        return {"documents": {"results": [_doc(chunk)]}, "financials": {"records": [{"fs_div": fs, "period": "2026Q3"}]}}
+    rows = {("005930", A.VALUATION): bundle("a", "CFS"), ("000660", A.VALUATION): bundle("b", "OFS")}
+    _, llm = await _run([A.VALUATION], rows=rows)
+    assert BASIS_MISMATCH_NOTE in llm.judge_prompt
+    _, llm = await _run([A.VALUATION])
+    assert BASIS_MISMATCH_NOTE not in llm.judge_prompt
 
 
 async def test_symmetric_search_removes_the_other_company():

@@ -105,6 +105,18 @@ def test_macro_is_one_item_with_direction_badges(tools):
     assert {b["ticker"] for b in envelope["data"]["badges"]} == {None}
 
 
+def test_macro_ignores_date_from_so_monthly_indicators_keep_previous_month(monkeypatch):
+    seen = []
+
+    async def fake_invoke(name, args, *, caller):
+        seen.append(args)
+        return ToolResult({"indicators": []})
+
+    monkeypatch.setattr(data_client, "invoke", fake_invoke)
+    asyncio.run(data_client.fetch_items("macro", [SAMSUNG], "2026-11-20", "2026-12-03", "2026-12-03"))
+    assert seen == [{"date_to": "2026-12-03", "as_of": "2026-12-03"}]
+
+
 def test_price_change_within_tenth_percent_is_flat():
     summary = {"companies": [{"ticker": "005930", "company": "삼성전자", "change_rate": 0.0004}]}
     assert compute_badges("price", summary)[0]["direction"] == "flat"

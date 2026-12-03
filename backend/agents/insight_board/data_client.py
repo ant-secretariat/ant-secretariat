@@ -30,7 +30,11 @@ async def fetch_items(feature: str, companies: list[dict], date_from: Optional[s
     """(항목들, 종목별 계산 근거 묶음). 계산 근거는 시세의 변동성 배지에만 쓰고, 실패한 종목은 빠진다."""
     period = {"date_from": date_from, "date_to": date_to, "as_of": as_of}
     if feature == "macro":  # 종목과 무관해 한 번만 부르고, 계약상 ticker가 필수라 "macro"로 둔다
-        (result,) = await asyncio.gather(invoke(FUNCTIONS[feature], period, caller=CALLER), return_exceptions=True)
+        # date_from은 넘기지 않는다: 월간 지표는 날짜가 그 달 1일이고 발표가 늦어, 짧은 기간이면 값이 0~1개라
+        # 방향 배지가 안 나온다. date_to 이전의 최신값과 직전값을 비교한다(전월 대비)
+        macro_period = {"date_to": date_to, "as_of": as_of}
+        (result,) = await asyncio.gather(invoke(FUNCTIONS[feature], macro_period, caller=CALLER),
+                                         return_exceptions=True)
         return [_item("macro", "매크로 지표", feature, result)], {}
 
     calls = [invoke(FUNCTIONS[feature], {"ticker": c["ticker"], **period}, caller=CALLER) for c in companies]

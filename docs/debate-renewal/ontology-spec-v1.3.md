@@ -151,7 +151,7 @@ class OntologyContext(BaseModel):
     key_relations: list[Relation]          # 엣지 + source(placeholder/regression/manual)
     macro_exposures: list[MacroExposure]   # 상관 기반 민감도 + window·as_of
     related_issues: list[IssueRef]         # 유효 기간 안의 이슈만, evidence_chunk_ids 포함
-    competitors: list[CompetitorRef]
+    competitors: list[CompetitorRef]       # COMPETES_WITH로 이어진 종목(양방향 조회, active·reviewed만). v1.3
     path_summary: str                      # 프롬프트 앞단 한 줄 요약
     graph_version: str                     # 평가 재현성
 
@@ -164,6 +164,12 @@ class ReasoningPath(BaseModel):
     chain_summary: str                     # "금리 상승 → 멀티플 압축 → PER 하락"
     evidence_anchors: list[str]            # 단계별 근거 chunk_id
     evidence_coverage: float               # 근거 있는 단계 ÷ 전체 단계
+
+class CompetitorRef(BaseModel):            # v1.3: 별도 노드가 아니라 COMPANY 노드 + COMPETES_WITH 엣지 속성
+    ticker: str; name: str
+    overlap: str                           # 높음·중간·낮음 3단계 (#142)
+    overlap_products: list[str]
+    evidence_ids: list[str]
 
 class PathStep(BaseModel):
     from_node: str; relation: str; to_node: str

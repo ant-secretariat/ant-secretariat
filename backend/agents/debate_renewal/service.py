@@ -266,9 +266,10 @@ def _doc_counts(evidence) -> dict:
 
 
 async def _role_completed(emit: Emit, role: str, agenda: AgendaId, claims) -> None:
-    """주장마다 claim_completed(role·agenda_id·claim), 끝나면 bull_completed / bear_completed (ADR 0009)."""
+    """주장마다 claim_completed(role·agenda_id·agenda_title·claim), 끝나면 bull_completed / bear_completed (ADR 0009)."""
     for c in claims:
-        await _send(emit, "claim_completed", {"role": role, "agenda_id": agenda.value, "claim": c.model_dump(mode="json")})
+        await _send(emit, "claim_completed", {"role": role, "agenda_id": agenda.value,
+                                                  "agenda_title": AGENDA_GUIDE[agenda][0], "claim": c.model_dump(mode="json")})
     await _send(emit, f"{role}_completed", {"agenda_id": agenda.value, "claim_count": len(claims)})
 
 

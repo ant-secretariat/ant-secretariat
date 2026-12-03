@@ -79,7 +79,7 @@ def test_precheck_reject_fills_payload_and_logs_gate(env):
                                      dictionary_version="t")
     envelope = start("오늘 날씨 어때?")
     assert envelope["reason"]["code"] == "out_of_scope_topic"
-    assert "valuation" in envelope["reason"]["next_action"]["payload"]["topics"]
+    assert {"id": "valuation", "title": "실적 및 밸류에이션"} in envelope["reason"]["next_action"]["payload"]["topics"]
     assert env["log"][0]["gate"] == 2 and env["log"][0]["entity"] == "005930"
 
 

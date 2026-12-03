@@ -46,7 +46,7 @@ async def _reject_precheck(result: PrecheckResult, *, ticker: str, user_id: str,
     code = result.reject_reason.value
     payload = {}
     if code == "out_of_scope_topic":
-        payload["topics"] = [a.value for a in AGENDA_TITLES]
+        payload["topics"] = [{"id": a.value, "title": t} for a, t in AGENDA_TITLES.items()]
     elif code == "no_data":
         payload["alternatives"] = await alternatives_for(ticker)
     gate = 2 if code == "out_of_scope_topic" else 3  # 관문2 주제 범위, 관문3 데이터

@@ -164,7 +164,7 @@ async def trend_report(body: TrendReportBody, user_id: str = Depends(current_use
   - `alternatives`: 데이터 함수 `suggest_alternatives(ticker, n=3)`(수경, 계약 draft.6에 추가). 커버 종목 중 **같은 WICS 중분류 → 같은 대분류 → 전체** 순서로 시가총액 큰 순. 요청 종목의 업종이 비어 있으면 바로 전체 시총순.
     - 함수가 `alternatives: null`(조회 실패)이나 빈 목록을 돌려주면 `upstream_unavailable`(503, `retry`)로 응답한다. 사용자는 공통 오류 화면을 본다. 대안이 1개 이상일 때만 `choose_alternative_company`로 거절하므로 계약의 `minItems: 1`을 지킨다. 다음 행동을 `rephrase_company`로 바꾸지 않는다(이름은 제대로 찾았으므로 다시 입력해도 같은 거절이 반복됨).
     - payload에는 함수 결과에서 `ticker`·`company`만 옮긴다(`Candidate.sector`·`market_cap`은 비워 둠). `match`·`market_cap`은 로그에만 남긴다.
-  - `topics`: 토론이 지원하는 아젠다 목록(`precheck` 설정의 `AGENDA_TITLES`).
+  - `topics`: 토론이 지원하는 아젠다 목록 `[{id, title}]`(`debate_renewal/contracts.py`의 `AGENDA_TITLES`). FE는 `title`을 그대로 쓴다.
 - **#60에서 바뀌는 점:** 지금 `CompanyNotFoundError`는 422 Problem이다. 봉투로 옮기면 `company_not_found`는 200 `rejected`가 된다(계약대로). 사용자를 못 찾은 404도 `job_not_found`를 같이 쓰는데, 사용자 조회는 세션 도입 후 401 `unauthenticated`로 바뀌므로 별도 코드를 만들지 않는다.
 - `ResponseMeta.trace_id`는 #60의 요청별 `trace_id`를 그대로 쓴다. `data_as_of`는 기본값 없이 각 에이전트가 채운다(없으면 명시적으로 `null`).
 

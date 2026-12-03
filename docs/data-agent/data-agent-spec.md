@@ -114,7 +114,7 @@
 | `get_metrics(ticker, metric_ids, as_of)` | 여러 지표를 DB 연결 하나로 계산(지표마다 연결을 열면 약 0.35초씩 듦) | ✅ #108 |
 | `get_index_data(indexes, as_of, days)` | 코스피·코스닥(·코스피200) 일별 종가 | ✅ #109 |
 | `get_sensitivities(ticker, as_of)` | 종목의 시장 효과를 뺀 매크로 민감도(일별 3, 월별 3) | ✅ #109 |
-| `get_available_data_status(ticker, as_of)` | 데이터 보유 상태. 소스 11개(리포트·뉴스·공시·시세·매크로·목표가·재무·수급·지분공시·민감도·계산 근거)의 건수와 최신일, `simulation_ready` | ✅ `as_of`(기준일 이전 파라미터로 `simulation_ready` 판정)는 #103 리뷰 중 |
+| `get_available_data_status(ticker, as_of)` | 데이터 보유 상태. 소스 11개(리포트·뉴스·공시·시세·매크로·목표가·재무·수급·지분공시·민감도·계산 근거)의 건수와 최신일, `simulation_ready` | ✅ `as_of`(기준일 이전 파라미터로 `simulation_ready` 판정, #103) |
 | `get_agent_context(ticker, agent_type, query, intent, data_status, as_of)` | 에이전트별 데이터 묶음. `data_tier`·`as_of` 항상 포함 | 🟡 intent별 묶음(4절): 문서 검색 #106, 지표 #108, 블록·넓혀 찾기 #110, 병렬화 #123 머지. 계산 근거 블록 리뷰 중 |
 | `suggest_alternatives(ticker, n=3)` | 대안 종목: 커버 종목 중 같은 중분류 → 대분류 → 전체, 시총순 | 🟡 #85 리뷰 중 |
 | `ensure_company_data(ticker, user_id)` | T2 수집 예약 | Post-MVP |

@@ -20,6 +20,7 @@ from typing import Any, Awaitable, Callable, Optional
 
 from core.logging_setup import trace_id_var
 from functions import job_store
+import tools.specs  # noqa: F401  도구 레지스트리 등록
 
 logger = logging.getLogger(__name__)
 

@@ -18,6 +18,7 @@ from api.onboarding import router as onboarding_router
 from api.orchestrator import router as orchestrator_router
 from api.trend_report import router as trend_report_router
 from api.users import router as users_router
+import tools.specs  # noqa: F401  도구 레지스트리 등록
 from core.config import check_required_env, cors_allow_origins, log_level
 from core.errors import register_exception_handlers, unexpected_error
 from core.logging_setup import configure_logging, trace_id_var

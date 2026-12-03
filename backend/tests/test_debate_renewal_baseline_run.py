@@ -80,6 +80,7 @@ async def test_run_all_writes_both_systems_with_same_evidence(tmp_path):
     assert [(o["question_id"], o["system"]) for o in outputs] == [
         ("q-val-01", "debate"), ("q-val-01", "single"), ("q-mac-01", "debate"), ("q-mac-01", "single")]
     assert outputs[0]["tokens"] == 360 and outputs[1]["tokens"] == 120  # 토론 3회 vs 단일 1회
+    assert outputs[0]["repaired"] is False and outputs[0]["removed_claim_ids"] == []  # 수정 여부·뺀 Claim도 기록
     rec = _jsonl(tmp_path / "evidence_records.jsonl")[0]
     assert rec["snapshot_tag"] == "tag-v1"
     assert rec["evidence_chunk_ids"] == ["q-val-01-c1", "metric:005930:per:2026-11-07"]

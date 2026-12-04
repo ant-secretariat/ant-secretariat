@@ -6,6 +6,7 @@
 - [docs/CONVENTIONS.md](docs/CONVENTIONS.md) — 브랜치, 커밋, PR, 리뷰 규칙
 - [docs/ENVIRONMENT.md](docs/ENVIRONMENT.md) — 환경변수와 비밀값을 두는 위치
 - [docs/decisions/](docs/decisions/README.md) — 팀 의사결정 기록(ADR). 종목 범위, 지표 ID, 저장소 같은 합의된 결정. 코드가 결정과 다르면 결정을 먼저 확인합니다.
+- [docs/api/error-handling.md](docs/api/error-handling.md) — 오류 코드, 추적, FE 오류 화면 규칙
 
 ## 반드시 지킬 것
 
@@ -17,6 +18,7 @@
 6. 비밀값을 코드, 로그, 커밋, `VITE_*` 변수에 넣지 않습니다. 새 환경변수는 `.env.example`에 설명과 함께 추가합니다.
 7. 필수 환경변수는 프로그램 시작 시점에 확인하고, 빠지면 이름을 적어 종료합니다.
 8. 여러 건을 처리하는 배치는 한 건의 실패를 격리하고, 실패 비율이 높으면 0이 아닌 종료 코드로 끝냅니다.
+9. FE 오류 화면은 사용자가 다음에 할 일(`next_action.type`)이 다를 때만 나눕니다. 원인 구분은 로그·job `error_code`·Langfuse에 남기고, 새 사유 코드나 화면을 만들기 전에 [오류 규칙](docs/api/error-handling.md) 1.1을 확인합니다.
 
 ## 영역별 확인 명령
 

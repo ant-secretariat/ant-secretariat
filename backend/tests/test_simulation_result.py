@@ -98,14 +98,15 @@ def test_no_advice_wording_anywhere_in_result():
     # 투자 권유로 읽히는 문구 금지(계약 SimulationResult 설명, 기획서 4절). 결과에 나가는 모든 문자열을 검사한다
     texts = list(_strings(_result())) + list(_strings(_result(mode="baseline", fallback_reason="no_params", params=None,
                                                               baseline_returns=np.random.default_rng(2).normal(0, 2, 63))))
-    texts += list(mc.NO_BETA.values()) + [service.INTERNAL_ERROR_MESSAGE, service.UPSTREAM_ERROR_MESSAGE]
+    texts += list(mc.NO_BETA.values()) + [service.INTERNAL_ERROR_MESSAGE]
     assert all(find_forbidden(t) is None for t in texts)
     assert not any("매수" in t or "매도" in t for t in texts)
 
 
 def test_failure_follows_contract():
     assert set(SCHEMAS["SimulationFailure"]["required"]) <= set(failure("005930", "insufficient_history", "x"))
-    assert failure("005930", "upstream_unavailable", "x")["error_code"] == "internal_error"   # 계약 enum 밖은 internal_error
+    assert failure("005930", "upstream_unavailable", "x")["error_code"] == "upstream_unavailable"
+    assert failure("005930", "no_such_code", "x")["error_code"] == "internal_error"   # 계약 enum 밖은 internal_error
 
 
 class _Result:
@@ -133,7 +134,7 @@ def _service_env(monkeypatch, snapshot=_Result({"price_trend": {"volatility_1m":
 @pytest.mark.parametrize("error, code", [(mc.InsufficientHistoryError("수익률 10개"), "insufficient_history"),
                                          (RuntimeError("postgresql://secret@host"), "internal_error"),
                                          (mc.UpstreamUnavailableError("get_price_data: price_unavailable"),
-                                          "internal_error")])
+                                          "upstream_unavailable")])
 def test_service_returns_failure_without_leaking_exception(monkeypatch, error, code):
     invoke, _ = _service_env(monkeypatch)
 
@@ -146,7 +147,7 @@ def test_service_returns_failure_without_leaking_exception(monkeypatch, error, c
     assert "secret" not in result["message"] and "price_unavailable" not in result["message"]
 
 
-def test_upstream_failure_says_data_could_not_be_loaded(monkeypatch):
+def test_upstream_failure_is_upstream_unavailable(monkeypatch):
     invoke, _ = _service_env(monkeypatch)
 
     async def boom(ticker, as_of, invoke):
@@ -154,7 +155,8 @@ def test_upstream_failure_says_data_could_not_be_loaded(monkeypatch):
 
     monkeypatch.setattr(service, "fetch_engine_inputs", boom)
     result = asyncio.run(service.run_simulation("005930", "u1", {}, as_of="2026-11-25", invoke=invoke))
-    assert result["message"] == service.UPSTREAM_ERROR_MESSAGE
+    assert result["error_code"] == "upstream_unavailable"
+    assert result["message"] == service.INTERNAL_ERROR_MESSAGE
 
 
 def test_service_does_not_need_user_profile(monkeypatch):
@@ -176,3 +178,21 @@ def test_historical_volatility_failure_is_null_not_failure(monkeypatch):
     invoke, _ = _service_env(monkeypatch, snapshot=_Result(None, "get_derived_snapshot_failed"))
     result = asyncio.run(service.run_simulation("005930", "u1", {}, as_of="2026-11-25", invoke=invoke))
     assert "error_code" not in result and result["historical_volatility_1m"] is None
+
+
+@pytest.mark.parametrize("stored, sent", [("upstream_unavailable", "upstream_unavailable"),
+                                          ("insufficient_history", "insufficient_history"),
+                                          ("something_else", "internal_error")])
+def test_simulation_route_keeps_contract_error_codes(monkeypatch, stored, sent):
+    # GET /debate/jobs/{id}/simulation은 계약 enum 안의 코드는 그대로, 밖은 internal_error로 내보낸다
+    from fastapi.testclient import TestClient
+
+    from api import debate_jobs
+    from main import app
+
+    monkeypatch.setattr(debate_jobs.job_store, "get_job", lambda job_id: {"job_id": job_id})
+    monkeypatch.setattr(debate_jobs.job_store, "latest_simulation_of", lambda job_id: {
+        "job_id": "simulation_1", "status": "failed", "error_code": stored, "result": None,
+        "companies": [{"ticker": "005930", "company": "삼성전자", "sector": "반도체"}]})
+    body = TestClient(app).get("/debate/jobs/debate_1/simulation").json()
+    assert body["simulation_result"]["error_code"] == sent

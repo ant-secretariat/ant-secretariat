@@ -3428,6 +3428,7 @@ components:
           - insufficient_history
           - timeout
           - worker_lost
+          - upstream_unavailable
           - internal_error
         message:
           type: string

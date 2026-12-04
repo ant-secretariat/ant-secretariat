@@ -71,9 +71,18 @@ async def run_simulation(
 
 
 def _load_debate_result(debate_job_id: str) -> dict:
+    """토론 job의 결과. 토론 job이 없으면 NotFoundError 그대로(internal_error), DB 오류는 데이터 조회 실패
+    (upstream_unavailable)로 바꾼다. 예외 메시지에는 접속 주소가 섞일 수 있어 종류만 남긴다."""
+    from core.errors import NotFoundError
     from functions import job_store
 
-    return job_store.get_job(debate_job_id).get("result") or {}
+    try:
+        job = job_store.get_job(debate_job_id)
+    except NotFoundError:
+        raise
+    except Exception as exc:
+        raise UpstreamUnavailableError(f"get_job: {type(exc).__name__}") from None
+    return job.get("result") or {}
 
 
 def _has_claims(agenda: dict | None) -> bool:

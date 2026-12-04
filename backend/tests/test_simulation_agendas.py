@@ -63,3 +63,31 @@ def test_no_agendas_skips_llm_and_records_nothing(monkeypatch):
     monkeypatch.setattr(risk_classifier, "record_generation", lambda name, **kw: recorded.append(name))
     assert risk_classifier.classify_risk_factors(macro_agenda=None, risk_agenda=None) == []
     assert recorded == []
+
+
+def _run_with_get_job(monkeypatch, get_job):
+    from functions import job_store
+
+    async def no_invoke(name, args, *, caller):
+        raise AssertionError("토론 결과를 못 읽으면 데이터 조회까지 가지 않는다")
+
+    monkeypatch.setattr(job_store, "get_job", get_job)
+    return asyncio.run(service.run_simulation("005930", "u1", "debate_1", as_of="2026-11-25", invoke=no_invoke))
+
+
+def test_debate_result_db_error_is_upstream_unavailable(monkeypatch):
+    def broken(job_id):
+        raise ConnectionError("postgresql://secret@host")
+
+    result = _run_with_get_job(monkeypatch, broken)
+    assert result["error_code"] == "upstream_unavailable"
+    assert "secret" not in result["message"]
+
+
+def test_missing_debate_job_stays_internal_error(monkeypatch):
+    from core.errors import NotFoundError
+
+    def missing(job_id):
+        raise NotFoundError("분석 내역을 찾을 수 없어요.")
+
+    assert _run_with_get_job(monkeypatch, missing)["error_code"] == "internal_error"

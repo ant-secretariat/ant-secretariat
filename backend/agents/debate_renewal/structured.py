@@ -27,7 +27,7 @@ BLOCK_TITLES = {"target_price": "목표주가 컨센서스", "financials": "분�
                 # 계산 근거 블록(get_derived_snapshot, #133). 그 아젠다 metrics에 있는 값은 데이터 쪽이 이미 뺐다
                 "valuation": "밸류에이션 위치(과거·업종 대비)", "price_trend": "주가 흐름",
                 "fundamental_trend": "최근 분기 실적 추세", "flow": "투자자별 수급"}
-_PLACEHOLDER = re.compile(r"\{\{\s*([A-Za-z0-9_]+)\s*\}\}")
+_PLACEHOLDER = re.compile(r"\{\{\s*((?:[0-9A-Z]{6}\.)?[A-Za-z0-9_]+)\s*\}\}")  # 비교 모드는 {{종목코드.metric_id}}
 
 
 @dataclass
@@ -78,7 +78,7 @@ def _row(chunk_id: str, title: str, source: Optional[str], as_of: Optional[str],
 
 
 def fill(text: str, values: Mapping[str, str]) -> str:
-    """{{metric_id}}를 display로 바꾼다. 목록에 없는 자리표시자는 남겨 L1이 잡게 한다."""
+    """{{metric_id}}(비교 모드 {{종목코드.metric_id}})를 display로 바꾼다. 목록에 없는 자리표시자는 남겨 L1이 잡게 한다."""
     return _PLACEHOLDER.sub(lambda m: values.get(m.group(1), m.group(0)), text)
 
 

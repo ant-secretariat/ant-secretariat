@@ -17,7 +17,10 @@
 | Bull·Bear·Judge 프롬프트 v3 (`prompts/`, 메시지 조립·strict 출력 스키마) | 완료 (테스트 13개) — LLM 호출은 run_debate 연동 때 |
 | Solar 호출 클라이언트 (`llm.py`, strict json_schema + Pydantic 검증, 형식 오류 1회 재요청) | 완료 (테스트 11개) |
 | 단일 모드 `run_debate` (`service.py`: 근거 → 아젠다별 Bull→Bear 병렬 → Judge → DebateResult → L1, 이벤트 emit 주입) | 완료 (테스트 11개, 실데이터 2종목 확인) |
-| 근거 부족 루프, 비교 모드 실행, 2라운드 프롬프트 | 예정 |
+| 비교 모드 보조 규칙 (`comparison.py`: 근거 기준일·격차 경고 30일·대칭 검색 질문·재무 기준 불일치, #127 5–8번) | 완료 (테스트 7개). 실행 흐름 연결은 비교 모드 PR 2 |
+| 비교 모드 실행 PR 1 (`compare_flow.py`: `companies` 인자, 대칭 검색·`comparable`, 종목·축별 Bull→Bear 병렬, 비교 Judge 순서 `random.Random(trace_id)`, claim_id `{종목코드}-{아젠다}-B1`, `{{종목코드.metric_id}}`, 이벤트 `ticker`, #127 1·9–11번) | 완료 (테스트 11개) |
+| 비교 모드 PR 2 (한 종목 실패·비교할 축 없음 → 단일 전환, `as_of_dates`·격차 경고·재무 기준 한 줄, #127 2–8번), PR 3 (근거 부족 루프·1회 수정) | 예정 |
+| 2라운드 프롬프트 | 예정 |
 
 ## 실행
 
@@ -71,7 +74,7 @@ backend/agents/debate_renewal/
 - `run_debate` claim_id: 프롬프트는 아젠다마다 `B1`·`R1`부터 매기고, 코드가 아젠다 ID를 앞에 붙인다(`valuation-B1`). L1이 결과 전체에서 유일한 id를 요구해서
 - 지표·블록 근거(`structured.py`): 사실 문장으로 넣는 사유(`loss_making`·`capital_impaired`·`not_applicable_financials`), 블록 요약 문장 형식(목표가 최근 의견 5건, 재무 8분기, 매크로는 최신 값만, 계산 근거 4블록은 값 없는 칸을 빼고 변동성은 %로)은 임시값. 기준선 출력 보고 다듬음
 - 근거 본문 길이 `PREVIEW_CHARS` 600자, `data_richness`는 `data_tier == report`면 rich 그 외 limited (임시값)
-- 진행 이벤트는 계약 `JobEvent`(ADR 0009) 이름·payload: `data_collected`(문서 종류별 건수) → 아젠다마다 `claim_completed`(`role`·`agenda_id`·`claim`)·`bull_completed`·`bear_completed`(`agenda_id`·`claim_count`) → `judge_completed` → `verifying`. `job_started`·`completed`·`failed`는 워커
+- 진행 이벤트는 계약 `JobEvent`(ADR 0009) 이름·payload: `data_collected`(문서 종류별 건수) → 아젠다마다 `claim_completed`(`role`·`agenda_id`·`agenda_title`·`claim`)·`bull_completed`·`bear_completed`(`agenda_id`·`claim_count`) → `judge_completed` → `verifying`. `job_started`·`completed`·`failed`는 워커
 - Judge가 아젠다 판정을 빠뜨리면 채우지 않고 `LLMOutputInvalidError`
 - 근거 부족 루프: 근거 없는 Claim의 문장으로 `fetch_evidence`를 다시 불러 Claim당 2개(`GAP_TOP_K`, 임시값)까지 `gap_fill`로 더한다. 보완 검색이 실패하면 그 검색만 건너뛰고 로그를 남긴 뒤 1회 수정으로 넘어간다(job을 실패시키지 않음, #153 리뷰). 1회 수정은 문제가 있는 노드만 다시 생성(Bull을 다시 쓰면 Bear·Judge도)
 - partial: 수정 뒤에도 실패한 Claim은 빼고 `DebateRun.removed_claim_ids`에 남긴다. MVP에서는 결과에 partial 고지 칸을 만들지 않고 로그(`debate partial … removed=`)로만 남긴다(#78 리뷰). 기준선 48문항에서 빠진 Claim 수를 세어 자주 나오면 계약 칸·고지 UI를 정한다. Bear가 반박한 Bull Claim이 빠지면 `bad_bull_claim_ref`를 L1에 남기고 반박 대상을 바꾸지 않는다. 보여 주는 방식은 기준선에서 실제로 나오면 R4 렌더링(#119)과 함께 정한다

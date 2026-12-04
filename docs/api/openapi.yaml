@@ -837,9 +837,12 @@ paths:
                         type: choose_supported_topic
                         payload:
                           topics:
-                          - valuation
-                          - macro
-                          - risk
+                          - id: valuation
+                            title: 실적 및 밸류에이션
+                          - id: macro
+                            title: 산업 및 매크로 환경
+                          - id: risk
+                            title: 리스크 요인
                     meta:
                       trace_id: tr_02
                       data_as_of: null
@@ -1557,8 +1560,19 @@ components:
               topics:
                 type: array
                 minItems: 1
+                description: 고를 수 있는 아젠다. FE는 `title`을 그대로 보여 주고 이름을 따로 두지 않습니다.
                 items:
-                  $ref: '#/components/schemas/AgendaId'
+                  type: object
+                  required:
+                  - id
+                  - title
+                  properties:
+                    id:
+                      $ref: '#/components/schemas/AgendaId'
+                    title:
+                      type: string
+                      examples:
+                      - 실적 및 밸류에이션
       - type: object
         title: check_back_later
         required:
@@ -2631,6 +2645,18 @@ components:
           - down
           - flat
           - null
+        compared_from:
+          type:
+          - string
+          - 'null'
+          format: date
+          description: macro_direction만. 비교 기준 값의 날짜(월간 지표는 그 달 1일). 기간 시작 시점 값이며, 월간 지표 발표 지연으로 시작·끝이 같은 값이면 직전값의 날짜입니다. 다른 배지는 null입니다.
+        compared_to:
+          type:
+          - string
+          - 'null'
+          format: date
+          description: macro_direction만. 비교한 최신 값의 날짜(기간 끝 이전 최신). 다른 배지는 null입니다.
     InsightBoardResult:
       type: object
       required:
@@ -3610,10 +3636,11 @@ components:
           additionalProperties: true
           description: |-
             공통 선택 필드 `ticker`: 비교 모드의 종목별 이벤트(`data_collected`·`claim_completed`·`bull_completed`·`bear_completed`)에 넣습니다. job 전체 이벤트에는 넣지 않습니다.
-            `claim_completed` payload: `role`(bull·bear), `agenda_id`, `claim`(Claim), 비교 모드면 `ticker`.
+            `claim_completed` payload: `role`(bull·bear), `agenda_id`, `agenda_title`(화면 이름, `AgendaResult.title`과 같은 값), `claim`(Claim), 비교 모드면 `ticker`.
           examples:
           - role: bull
             agenda_id: valuation
+            agenda_title: 실적 및 밸류에이션
             ticker: '005930'
             claim:
               claim_id: c1

@@ -75,6 +75,8 @@ class Badge(BaseModel):
     label: str                                # 화면 문구 (코드가 만듦)
     value: float | int | None
     direction: Literal["up", "down", "flat"] | None
+    compared_from: str | None = None          # macro_direction만: 비교 기준 값의 날짜
+    compared_to: str | None = None            # macro_direction만: 비교한 최신 값의 날짜
 
 class Comment(BaseModel):
     text: str                                 # 검증 실패·LLM 오류 시 ""
@@ -119,7 +121,7 @@ class InsightBoardResult(BaseModel):
 | price | `price_change` | 기간 첫 종가 대비 마지막 종가 변화율. `value`=소수(0.012), `direction` ±0.1% 안이면 flat, `label` "삼성전자 +1.2%" |
 | price | `volatility_high` | `derived_snapshot.price_trend.volatility_1m` ≥ `volatility_1m_market_threshold`일 때만. `label` "최근 1개월 변동성 상위 20%" (기준값은 핵심 종목 `volatility_1m`의 상위 20% 값이라 정의상 늘 약 20%가 받음) |
 | disclosure | `disclosure_count` | 기간 공시 건수 1건 이상일 때만. `label` "공시 N건". 0건이면 배지 없음(빈 칸, 4.1) |
-| macro | `macro_direction` | 지표별 최근값 vs 직전값, 같으면 flat. `label`에 지표별 기준일("소비자물가 상승 · 10월"). **방향만 보이고 좋고 나쁨의 색은 붙이지 않음**(지표마다 오르는 게 좋은지 다름) |
+| macro | `macro_direction` | 지표별 기간 시작 시점 값(`date_from` 이전 최신) vs 기간 끝 이전 최신값, 같으면 flat. 월간 지표 발표 지연으로 두 값이 같은 기록이거나 기간이 없으면 직전값과 비교. 비교한 두 날짜는 `compared_from`·`compared_to`로 준다. `label`에 지표별 기준일("소비자물가 상승 · 10월"). **방향만 보이고 좋고 나쁨의 색은 붙이지 않음**(지표마다 오르는 게 좋은지 다름) |
 
 - 퍼센트는 계산·저장 모두 소수, `label`에서만 %로 표시한다(코드 컨벤션).
 - 변동성은 화면마다 기간·방식이 다르다(인사이트보드 1개월 실현, 트렌드 리포트 3개월 실현, 시뮬레이션 GARCH). 라벨에 기간을 붙여 숫자가 엇갈려 보이지 않게 한다.

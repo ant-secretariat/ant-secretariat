@@ -10,7 +10,6 @@ pytest-asyncio>=0.24.0
 
 # agents/trend_report (Agent D)
 openai>=1.0.0
-pinecone>=6.0.0
 
 # agents/simulation (Agent G)
 numpy>=1.26.0

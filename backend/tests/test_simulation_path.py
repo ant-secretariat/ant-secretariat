@@ -71,28 +71,24 @@ def test_reuses_running_or_finished_but_retries_failed(env):
     assert start()["job"]["reused"] is False
 
 
-def test_worker_passes_macro_agenda_and_as_of(monkeypatch):
-    claims = lambda text: {"claims": [{"text": text}]}  # noqa: E731
-    debate = {"result": {"agendas": [
-        {"id": "valuation", "verdict": {"reason": "x"}, "bull": claims("a"), "bear": claims("b")},
-        {"id": "macro", "verdict": {"reason": "환율"}, "bull": claims("수출 개선"), "bear": claims("금리 부담")}]}}
+def test_worker_passes_debate_job_and_as_of(monkeypatch):
     seen, events = {}, []
 
     async def fake_run_simulation(**kw):
         seen.update(kw)
-        return seen.get("return", {"ticker": kw["ticker"], "paths": []})
+        return {"ticker": kw["ticker"], "paths": []}
 
     async def emit(type_, payload):
         events.append(type_)
 
-    monkeypatch.setattr(simulation, "job_store", SimpleNamespace(get_job=lambda job_id: debate))
     monkeypatch.setattr(simulation, "run_simulation", fake_run_simulation)
     job = {"job_id": "simulation_1", "user_id": "u1", "debate_job_id": "debate_1", "data_as_of": "2026-12-01",
            "companies": [COMPANY]}
     outcome = asyncio.run(simulation.run_simulation_job(job, emit))
     assert outcome.result["ticker"] == "005930" and events == ["simulation_started", "simulation_completed"]
-    assert seen["as_of"] == "2026-12-01"
-    assert seen["agenda_2"]["bull_arguments"] == "수출 개선" and seen["agenda_2"]["bear_arguments"] == "금리 부담"
+    # 계약 RunSimulationInput: 토론 결과는 run_simulation이 debate_job_id로 직접 읽는다
+    assert (seen["debate_job_id"], seen["as_of"], seen["user_id"]) == ("debate_1", "2026-12-01", "u1")
+    assert seen["invoke"] is simulation.invoke
 
     async def short_history(**kw):
         return {"ticker": kw["ticker"], "error_code": "insufficient_history", "message": "이력 부족"}

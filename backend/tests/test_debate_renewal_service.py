@@ -73,7 +73,7 @@ def _fetcher(by_agenda):
 async def _run(agendas, llm=None, fetch=None, **kw):
     llm = llm or FakeLLM(agendas)
     fetch = fetch or _fetcher({a: [_doc("c1"), _doc(f"c-{a.value}")] for a in agendas})
-    return await run_debate(query="삼성전자 어때", company=CO, precheck=_pre(agendas, **kw.pop("pre", {})),
+    return await run_debate(query="삼성전자 어때", companies=[CO], precheck=_pre(agendas, **kw.pop("pre", {})),
                             fetch_evidence=fetch, trace_id="t-1", data_as_of="2026-11-10", llm_client=llm, **kw), llm
 
 
@@ -164,6 +164,7 @@ async def test_bundle_metrics_become_placeholders_and_are_filled():
     assert run.result.agendas[0].bull.claims[0].text == "PER 12.3배로 낮다"
     first_claim = next(p for e, p in events if e == "claim_completed")
     assert first_claim["claim"]["text"] == "PER 12.3배로 낮다"
+    assert first_claim["agenda_title"] == "실적 및 밸류에이션"
     assert run.l1.ok, run.l1.issues
 
 
@@ -263,7 +264,7 @@ async def test_clean_result_skips_repair():
 ])
 async def test_rejects_unusable_precheck(pre):
     with pytest.raises(ValueError):
-        await run_debate(query="q", company=CO, precheck=PrecheckResult(mode="single", dictionary_version="t", **pre),
+        await run_debate(query="q", companies=[CO], precheck=PrecheckResult(mode="single", dictionary_version="t", **pre),
                          fetch_evidence=_fetcher({}), trace_id="t", data_as_of=None, llm_client=FakeLLM([]))
 
 

@@ -15,12 +15,16 @@ from agents.debate_renewal.contracts import AgendaId, DataTier, ExcludedAgenda, 
 TICKER = r"^[0-9A-Z]{6}$"  # 계약 TickerValue
 
 
-class _Strict(BaseModel):
+class StrictModel(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+# 이전 이름. 트렌드 리포트(#167)가 import하므로 남겨 둔다. 새 코드는 StrictModel을 쓴다
+_Strict = StrictModel
+
+
 # ── 공통 타입 (1.6) ──────────────────────────────────────────────
-class ResponseMeta(_Strict):
+class ResponseMeta(StrictModel):
     trace_id: str
     data_as_of: Optional[str]  # 계약: 필수 키, 해당 없을 때만 null
     generated_at: str
@@ -28,7 +32,7 @@ class ResponseMeta(_Strict):
     model: Optional[str] = None
 
 
-class Evidence(_Strict):
+class Evidence(StrictModel):
     evidence_id: str  # "S1" — 본문 [S숫자]와 대응
     chunk_id: str
     document_type: Literal["report", "news", "disclosure", "macro", "structured"]
@@ -41,7 +45,7 @@ class Evidence(_Strict):
     evidence_source: Literal["original", "gap_fill"] = "original"
 
 
-class Claim(_Strict):
+class Claim(StrictModel):
     claim_id: str
     text: str  # 숫자는 {{placeholder}}, 코드가 get_metric 값으로 치환
     claim_type: Literal["numeric", "event", "opinion", "table"]
@@ -49,31 +53,31 @@ class Claim(_Strict):
 
 
 # ── Bull·Bear·Judge 출력 ─────────────────────────────────────────
-class BullOutput(_Strict):
+class BullOutput(StrictModel):
     claims: list[Claim]
     confidence: str
 
 
-class BearOutput(_Strict):
+class BearOutput(StrictModel):
     bull_claim_ref: str  # 반박 대상 Bull claim_id (존재 여부는 L1에서 검사)
     agreed_points: list[str] = Field(default_factory=list)  # D6: 근거가 부족하면 인정한 부분
     claims: list[Claim]
     confidence: str
 
 
-class Score(_Strict):
+class Score(StrictModel):
     bull: int  # 계약 integer
     bear: int
 
 
-class AgendaVerdict(_Strict):
+class AgendaVerdict(StrictModel):
     winner: Literal["bull", "bear", "neutral"]
     reason: str
     score: Score
 
 
 # ── 단일 모드 ────────────────────────────────────────────────────
-class AgendaResult(_Strict):
+class AgendaResult(StrictModel):
     id: AgendaId
     title: str
     bull: BullOutput
@@ -83,17 +87,17 @@ class AgendaResult(_Strict):
 
 
 # ── 비교 모드 (D3) ───────────────────────────────────────────────
-class CompanyDebate(_Strict):
+class CompanyDebate(StrictModel):
     bull: BullOutput
     bear: BearOutput
 
 
-class AxisVerdict(_Strict):
+class AxisVerdict(StrictModel):
     stronger: str  # ticker 또는 "tie". 매매 추천이 아니라 "이 축에서 근거가 더 강한 쪽"
     reason: str
 
 
-class ComparisonAxis(_Strict):
+class ComparisonAxis(StrictModel):
     agenda_id: AgendaId
     comparable: bool
     not_comparable_reason: Optional[str] = None
@@ -117,17 +121,17 @@ class ComparisonAxis(_Strict):
         return self
 
 
-class Comparison(_Strict):
+class Comparison(StrictModel):
     axes: list[ComparisonAxis] = Field(max_length=3)  # 계약 maxItems 3
 
 
 # ── Judge ────────────────────────────────────────────────────────
-class UserProfile(_Strict):
+class UserProfile(StrictModel):
     risk_profile: Optional[RiskProfile] = None  # 계약 RiskProfile
     investment_goal: Optional[str] = None
 
 
-class OverallVerdict(_Strict):
+class OverallVerdict(StrictModel):
     stance: Literal["bullish", "neutral", "bearish"]  # 성향 불변 (사실 층)
     confidence: str
     bull_score: int  # 계약 integer
@@ -137,7 +141,7 @@ class OverallVerdict(_Strict):
     points_to_check: list[str] = Field(default_factory=list)  # 성향 반영 강조, 매매 판단 없음
 
 
-class Judge(_Strict):
+class Judge(StrictModel):
     """단일 모드는 overall_verdict 하나, 비교 모드는 종목마다 판정 하나(per_company_verdict, ticker → 판정).
 
     비교 모드에서 두 종목에 stance 하나를 주면 어느 종목에 대한 판정인지 뜻이 없다(유민 결정 2026-11-22).
@@ -149,7 +153,7 @@ class Judge(_Strict):
 
 
 # ── DebateResult (1.7) ───────────────────────────────────────────
-class CompanyMeta(_Strict):
+class CompanyMeta(StrictModel):
     ticker: str = Field(pattern=TICKER)
     company: str
     sector: str
@@ -166,7 +170,7 @@ class DebateMeta(ResponseMeta):
     sector: Optional[str] = None
 
 
-class OntologyContext(_Strict):
+class OntologyContext(StrictModel):
     """계약 OntologyContext. relations 항목은 계약 Relation(src·relation·dst·source·method·as_of 등)."""
 
     ticker: str = Field(pattern=TICKER)
@@ -177,13 +181,13 @@ class OntologyContext(_Strict):
     as_of: str
 
 
-class Scope(_Strict):
+class Scope(StrictModel):
     verdict: Literal["full", "reduced"]
     excluded: list[ExcludedAgenda] = Field(default_factory=list)
     selection_reason: str = ""
 
 
-class DebateResult(_Strict):
+class DebateResult(StrictModel):
     meta: DebateMeta
     scope: Scope
     flags: list[PrecheckFlag] = Field(default_factory=list)

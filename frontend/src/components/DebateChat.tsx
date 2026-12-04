@@ -6,7 +6,7 @@ import { Ant, Confidence } from "./ui";
 type Speaker = "bull" | "bear" | "judge";
 type Side = { summary?: string; arguments?: DebateArgument[] };
 
-export type ChatAgenda = { id?: number; title?: string; bull?: Side; bear?: Side; reasoning?: string };
+export type ChatAgenda = { id?: string | number; title?: string; bull?: Side; bear?: Side; reasoning?: string };
 
 type Message =
   | { kind: "agenda"; key: string; title: string }

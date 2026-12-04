@@ -236,7 +236,7 @@ BENEFITS/HURTS 중 종목 대상 엣지를 뒤집고 `strength`를 숫자로 바
 표준 거시 전달 경로(정책금리 → 시장금리, 금리차 → 환율, 유가 → PPI → CPI, 위험회피 → 원화 약세 등). 스펙상 IMPACTS는 방향만 명시하므로 `relation`(same / opposite)만 두고 weight는 없다. ID만 파이프라인 이름으로 바꿨다(`BRENT`, `KOSPI`).
 
 ### COMPETES_WITH
-만들지 않았다. COMPETITOR 노드를 COMPANY로 합칠지(유민 제안)가 미결이다.
+아직 만들지 않았다. 표현 방식은 #142에서 정했다(온톨로지 기획서 v1.3): COMPETITOR 노드 없이 종목 노드끼리 `COMPETES_WITH`로 잇는다. 후보 표는 `competitor_review.csv`(#148, T1 223쌍)이고, 유민이 판정(`decision`·`overlap` 3단계·겹치는 제품·근거)을 채우면 시드가 읽어 `reviewed: true` 엣지로 만든다(다음 시드 PR).
 
 ## 7. 재현 방법
 
@@ -268,7 +268,7 @@ python -m pytest ontology/seed/tests -q   # 재생성 일치 · 노출 규칙 ·
 | 유민 | KOSDAQ 신규 10종목의 이슈 엣지 라벨링, `is_holding`·`sub_industry` 검토 | 후속 |
 | 태은 | 노출 규칙·엣지 공통 필드·JSON 단일화 (PR #29 리뷰 1·2·3·6) | ✅ v0.6 반영 |
 | 태은 | ADR 0003 월별 예외 문서화 (리뷰 4, 태은 작성 제안) · DB 적재기 (`ontology_nodes`·`ontology_edges`) | 후속 |
-| 전원 | MACRO category 2개 추가 승인 · ISSUE 확정 규칙(근거 청크 1개 이상) 승인 · COMPETITOR 통합 결정 | 미결 |
+| 전원 | MACRO category 2개 추가 승인 · ISSUE 확정 규칙(근거 청크 1개 이상) 승인 · ~~COMPETITOR 통합 결정~~ #142에서 종목 노드 + COMPETES_WITH로 결정(MACRO·ISSUE 두 항목은 미결) | 일부 결정 |
 
 ## 9. 계약 메모 (수경 답변 2026-11-10)
 

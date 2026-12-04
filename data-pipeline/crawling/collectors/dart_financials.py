@@ -70,12 +70,18 @@ class DartFinancialsClient:
                     rows.extend(self._fetch(client, batch, year, report_code))
         return rows
 
-    def fetch_owner_income(self, corp_to_ticker: dict[str, str], year: int) -> list[dict]:
-        """한 사업연도의 지배주주 순이익·지배주주 자본 원본 행(회사 × 보고서 4종, 연결). financial_rows에 그대로 넣는 모양."""
+    def fetch_owner_income(self, corp_to_ticker: dict[str, str], year: int,
+                           reports: dict[str, set[str]] | None = None) -> list[dict]:
+        """한 사업연도의 지배주주 순이익·지배주주 자본 원본 행(회사 × 보고서 4종, 연결). financial_rows에 그대로 넣는 모양.
+
+        reports: 회사마다 받을 보고서 코드. 없으면 4종 모두. 회사 하나에 한 번씩 호출하므로(느림) 이미 받은 보고서는 빼고 넘긴다.
+        """
         rows: list[dict] = []
         with httpx.Client(timeout=self.settings.request_timeout_seconds, verify=create_ssl_context()) as client:
             for corp_code, ticker in corp_to_ticker.items():
                 for report_code, quarter in REPORT_QUARTERS.items():
+                    if reports is not None and report_code not in reports.get(corp_code, ()):
+                        continue
                     raw = self._fetch_full(client, corp_code, year, report_code)
                     for picked, account_nm in ((_owner_row(raw), OWNER_ACCOUNT_NM), (_owner_equity_row(raw), OWNER_EQUITY_NM)):
                         if picked is None:

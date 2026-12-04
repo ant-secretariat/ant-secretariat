@@ -10,7 +10,7 @@ from typing import Sequence
 from agents.debate_renewal.contracts import AgendaId
 from agents.debate_renewal.prompts.builder import _agenda, _company, _evidence, _metrics
 from agents.debate_renewal.prompts.templates import COMMON_RULES
-from agents.debate_renewal.schemas import Claim, CompanyMeta, Evidence, _Strict
+from agents.debate_renewal.schemas import Claim, CompanyMeta, Evidence, StrictModel
 
 SINGLE_PROMPT_VERSION = "single-1.0.0"
 
@@ -26,7 +26,7 @@ SINGLE_SYSTEM = f"""당신은 상장 기업을 분석하는 중립 애널리스�
 - confidence는 high / mid / low 중 하나."""
 
 
-class SingleOutput(_Strict):
+class SingleOutput(StrictModel):
     positives: list[Claim]
     negatives: list[Claim]
     conflicts: list[str]

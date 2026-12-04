@@ -48,9 +48,14 @@ def drop_failed_claims(result: DebateResult, report: L1Report) -> tuple[DebateRe
     failed = {i.claim_id for i in report.issues if i.code in DROP_CODES and i.claim_id}
     if not failed:
         return result, []
-    agendas = []
-    for a in result.agendas:
-        keep = lambda out: out.model_copy(update={"claims": [c for c in out.claims if c.claim_id not in failed]})
-        agendas.append(a.model_copy(update={"bull": keep(a.bull), "bear": keep(a.bear)}))
-    removed = [c.claim_id for a in result.agendas for c in (*a.bull.claims, *a.bear.claims) if c.claim_id in failed]
-    return result.model_copy(update={"agendas": agendas}), removed
+    keep = lambda out: out.model_copy(update={"claims": [c for c in out.claims if c.claim_id not in failed]})
+    debates = [*result.agendas]
+    update: dict = {"agendas": [a.model_copy(update={"bull": keep(a.bull), "bear": keep(a.bear)}) for a in result.agendas]}
+    if result.comparison:  # 비교 모드: 축·종목별 토론
+        debates += [d for ax in result.comparison.axes for d in ax.per_company.values()]
+        axes = [ax.model_copy(update={"per_company": {t: d.model_copy(update={"bull": keep(d.bull), "bear": keep(d.bear)})
+                                                      for t, d in ax.per_company.items()}})
+                for ax in result.comparison.axes]
+        update["comparison"] = result.comparison.model_copy(update={"axes": axes})
+    removed = [c.claim_id for d in debates for c in (*d.bull.claims, *d.bear.claims) if c.claim_id in failed]
+    return result.model_copy(update=update), removed

@@ -1,74 +1,40 @@
-"""InsightBoard 배지 계산.
+"""InsightBoard 배지 (기획서 4장). 요약 값(summary.py)에서 코드가 만든다.
 
-Notion 설계 문서에는 badges의 구체적인 정의가 없어, 프론트가 바로 쓸 수 있는
-최소한의 힌트만 생성한다. 임계값은 전부 자리표시용 추정치이므로, 실제 기획
-요구사항이 정해지면 조정하면 된다.
+퍼센트는 value에 소수로 두고 label에서만 %로 보인다. 매크로는 방향만 보이고 좋고 나쁨은 붙이지 않는다.
 """
 from __future__ import annotations
 
-from typing import Any, Dict, List
+from typing import Optional
 
-from agents.insight_board.config import InsightBoardFeature
-
-# 일별 로그수익률 표준편차(30일) 기준. 자리표시용 추정치.
-_VOLATILITY_HIGH_THRESHOLD = 0.03
+FLAT_RATE = 0.001  # 기간 변화율이 ±0.1% 안이면 보합
+WORDS = {"up": "상승", "down": "하락", "flat": "보합"}
 
 
-def compute_badges(feature: InsightBoardFeature, raw_data: List[Dict[str, Any]]) -> List[str]:
-    if feature == "price":
-        return _price_badges(raw_data)
-    if feature == "disclosure":
-        return _disclosure_badges(raw_data)
-    if feature == "macro":
-        return _macro_badges(raw_data)
-    return []
+def _badge(type_: str, ticker: Optional[str], label: str, value=None, direction: Optional[str] = None,
+           compared_from: Optional[str] = None, compared_to: Optional[str] = None) -> dict:
+    return {"type": type_, "ticker": ticker, "label": label, "value": value, "direction": direction,
+            "compared_from": compared_from, "compared_to": compared_to}
 
 
-def _price_badges(raw_data: List[Dict[str, Any]]) -> List[str]:
-    badges: List[str] = []
-    for item in raw_data:
-        label = item.get("company") or item.get("ticker", "")
-        prices = item.get("prices") or []
-        if len(prices) >= 2:
-            latest_close = prices[0].get("close")
-            previous_close = prices[1].get("close")
-            if latest_close is not None and previous_close:
-                change_pct = (latest_close - previous_close) / previous_close * 100
-                direction = "상승" if change_pct > 0 else "하락" if change_pct < 0 else "보합"
-                badges.append(f"{label} {direction} {change_pct:+.1f}%")
-
-        volatility = (item.get("latest") or {}).get("volatility_30d")
-        if volatility is not None and volatility >= _VOLATILITY_HIGH_THRESHOLD:
-            badges.append(f"{label} 변동성 높음")
-
-    return badges
+def _period(indicator: dict) -> str:
+    _, month, day = indicator["date"][:10].split("-")
+    return f"{int(month)}월 {int(day)}일" if indicator.get("frequency") == "daily" else f"{int(month)}월"
 
 
-def _disclosure_badges(raw_data: List[Dict[str, Any]]) -> List[str]:
-    badges: List[str] = []
-    for item in raw_data:
-        label = item.get("company") or item.get("ticker", "")
-        count = len(item.get("disclosures") or [])
-        badges.append(f"{label} 신규 공시 {count}건" if count else f"{label} 공시 없음")
-    return badges
-
-
-def _macro_badges(raw_data: List[Dict[str, Any]]) -> List[str]:
-    badges: List[str] = []
-    for macro in raw_data:
-        for indicator in macro.get("indicators") or []:
-            records = indicator.get("records") or []
-            if len(records) < 2:
-                continue
-            latest_value = records[0].get("value")
-            previous_value = records[1].get("value")
-            if latest_value is None or previous_value is None:
-                continue
-            direction = (
-                "상승" if latest_value > previous_value
-                else "하락" if latest_value < previous_value
-                else "보합"
-            )
-            name = indicator.get("indicator_name") or indicator.get("indicator_id")
-            badges.append(f"{name} {direction}")
+def compute_badges(feature: str, summary: dict) -> list[dict]:
+    badges = []
+    for c in summary.get("companies", []):
+        if feature == "price":
+            rate = c.get("change_rate")
+            if rate is not None:
+                direction = "flat" if abs(rate) < FLAT_RATE else "up" if rate > 0 else "down"
+                badges.append(_badge("price_change", c["ticker"], f"{c['company']} {rate * 100:+.1f}%", rate, direction))
+            if c.get("volatility"):
+                badges.append(_badge("volatility_high", c["ticker"], c["volatility"]))
+        elif c.get("count"):  # 공시 0건은 배지 없이 빈 칸(4.1)
+            badges.append(_badge("disclosure_count", c["ticker"], f"공시 {c['count']}건", c["count"]))
+    for ind in summary.get("indicators", []):
+        if ind["direction"]:
+            badges.append(_badge("macro_direction", None, f"{ind['name']} {WORDS[ind['direction']]} · {_period(ind)}",
+                                 ind["latest"], ind["direction"], ind["base_date"], ind["date"]))
     return badges

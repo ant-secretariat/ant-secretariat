@@ -115,7 +115,7 @@
 | `get_index_data(indexes, as_of, days)` | 코스피·코스닥(·코스피200) 일별 종가 | ✅ #109 |
 | `get_sensitivities(ticker, as_of)` | 종목의 시장 효과를 뺀 매크로 민감도(일별 3, 월별 3) | ✅ #109 |
 | `get_simulation_params(ticker, as_of)` | 시뮬레이션 엔진 입력: GARCH 파라미터(`sim_params`)와 시나리오 베타(`sensitivities`). 기준일 이전 가장 최근 값, 시뮬레이션만 부름 | 🟡 리뷰 중 |
-| `get_available_data_status(ticker, as_of)` | 데이터 보유 상태. 소스 11개(리포트·뉴스·공시·시세·매크로·목표가·재무·수급·지분공시·민감도·계산 근거)의 건수와 최신일, `simulation_ready` | ✅ `as_of`(기준일 이전 파라미터로 `simulation_ready` 판정)는 #103 리뷰 중 |
+| `get_available_data_status(ticker, as_of)` | 데이터 보유 상태. 소스 11개(리포트·뉴스·공시·시세·매크로·목표가·재무·수급·지분공시·민감도·계산 근거)의 건수와 최신일, `simulation_ready` | ✅ `as_of`(기준일 이전 파라미터로 `simulation_ready` 판정, #103) |
 | `get_agent_context(ticker, agent_type, query, intent, data_status, as_of)` | 에이전트별 데이터 묶음. `data_tier`·`as_of` 항상 포함 | 🟡 intent별 묶음(4절): 문서 검색 #106, 지표 #108, 블록·넓혀 찾기 #110, 병렬화 #123 머지. 계산 근거 블록 리뷰 중 |
 | `suggest_alternatives(ticker, n=3)` | 대안 종목: 커버 종목 중 같은 중분류 → 대분류 → 전체, 시총순 | 🟡 #85 리뷰 중 |
 | `ensure_company_data(ticker, user_id)` | T2 수집 예약 | Post-MVP |
@@ -441,7 +441,7 @@
 | 과거 시점 `data_tier` | 수경 | 🟡 리뷰 중 |
 | 묶음 속도(병렬 #123 머지, 프로세스 전체 연결 상한은 남음) | 수경 | 🟡 |
 | 목표가 방향 라벨 경계값 상수 | 수경 | ❌ #82 ADR 뒤 |
-| `simulation_ready`를 기준일로 판정(`as_of`) | 수경 | 🟡 #103 리뷰 중 |
+| `simulation_ready`를 기준일로 판정(`as_of`), 단순 기준선으로 대체 가능한 종목도 가능으로 | 수경 | ✅ #103, #146 |
 | `broker_key` 보강(`(주)` 떼기, 예외 사전 적용 기간), `chunk_type` 인자 | 수경 | 🟡 #112 리뷰 중 (컨센서스 `broker_key` 묶기·`revisions`는 ✅ #105, `DataStatus` 한국 날짜는 ✅ #75) |
 | 근거 조각 보존 규칙 문서(12절 Q3) | 수경 | 🟡 #114 리뷰 중 |
 | 평가셋: 종목 해석셋, 목표가 검수셋(9절) | 수경 | ❌ |

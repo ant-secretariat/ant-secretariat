@@ -4,7 +4,7 @@ import { Link, Navigate } from "react-router-dom";
 import { api } from "../api/client";
 import { Ant, Badge, Disclaimer, ErrorText, ListRow, Skeleton, TopBar } from "../components/ui";
 import { readTickers } from "../data/onboarding";
-import { debateStep, formatDay, isRunning, stepBanner } from "../lib/debate";
+import { formatDay, isRunning } from "../lib/debate";
 import { useAppStore } from "../store/appStore";
 
 export function DashboardPage() {
@@ -52,10 +52,8 @@ export function DashboardPage() {
       {running ? (
         <Link className="banner" to={`/debate/${running.job_id}`}>
           <span>
-            <strong>
-              {running.company} 토론 진행 중 ({Math.min(debateStep(running) + 1, 5)}/5)
-            </strong>
-            <span>{stepBanner[debateStep(running)] ?? "결과를 정리하고 있어요"}</span>
+            <strong>{running.company} 토론 진행 중</strong>
+            <span>눌러서 진행 상황을 볼 수 있어요</span>
           </span>
           <ChevronRight size={24} aria-hidden />
         </Link>

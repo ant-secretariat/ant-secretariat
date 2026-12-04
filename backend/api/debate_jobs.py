@@ -41,7 +41,7 @@ def read_debate_result(job_id: str) -> dict:
             "debate_result": row["result"] if row["job_type"] == "debate" else None}
 
 
-SIMULATION_ERROR_CODES = {"insufficient_history", "timeout", "worker_lost"}  # 계약 SimulationFailure.error_code
+SIMULATION_ERROR_CODES = {"insufficient_history", "timeout", "worker_lost", "upstream_unavailable"}  # 계약 SimulationFailure.error_code
 
 
 @router.get("/debate/jobs/{job_id}/simulation")

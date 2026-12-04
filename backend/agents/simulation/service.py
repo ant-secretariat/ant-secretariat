@@ -7,7 +7,7 @@
   아젠다는 순서가 아니라 ID(macro, risk)로 꺼낸다(기획서 3-2절). 주장이 하나도 없는 아젠다는 없는 것과 같다.
 - 사용자 성향은 읽지 않는다. 결과에 성향별 문장이 없어서(계약) 필요가 없고, 온보딩 전 사용자도 그대로 돈다.
 - 데이터는 도구 레지스트리(invoke, caller="simulation")로 기준일(as_of)까지만 읽는다. 조회 실패는 "데이터 없음"으로
-  바꾸지 않고 실패(internal_error, 데이터 조회 실패 문구)로 끝낸다. 계약 SimulationFailure.error_code에 upstream_unavailable이 없다.
+  바꾸지 않고 실패(upstream_unavailable)로 끝낸다. 화면은 다른 job 실패와 같은 "다시 시도"라 문구는 공통 문구를 쓴다.
 - historical_volatility_1m(get_derived_snapshot의 최근 1개월 실현 변동성)은 비교용이라 조회에 실패하면 null로 두고 계속한다.
 """
 import logging
@@ -25,7 +25,6 @@ load_dotenv(Path(__file__).resolve().parents[2] / ".env")
 logger = logging.getLogger(__name__)
 
 INTERNAL_ERROR_MESSAGE = "시뮬레이션을 끝내지 못했어요."
-UPSTREAM_ERROR_MESSAGE = "데이터를 불러오지 못해 시뮬레이션을 끝내지 못했어요."
 
 
 async def run_simulation(
@@ -64,7 +63,7 @@ async def run_simulation(
         return failure(ticker, "insufficient_history", str(e))
     except UpstreamUnavailableError as e:
         logger.error("[G] 데이터 조회 실패로 시뮬레이션 불가: %s %s", ticker, e)
-        return failure(ticker, "internal_error", UPSTREAM_ERROR_MESSAGE)
+        return failure(ticker, "upstream_unavailable", INTERNAL_ERROR_MESSAGE)
     except Exception as e:
         # 예외 메시지에는 접속 주소 등이 섞일 수 있어 결과에는 넣지 않고 로그에만 남긴다
         logger.error("[G] 시뮬레이션 실패: %s(%s)", ticker, type(e).__name__, exc_info=True)

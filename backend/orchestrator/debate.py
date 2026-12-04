@@ -46,7 +46,7 @@ async def _reject_precheck(result: PrecheckResult, *, ticker: str, user_id: str,
     code = result.reject_reason.value
     payload = {}
     if code == "out_of_scope_topic":
-        payload["topics"] = [a.value for a in AGENDA_TITLES]
+        payload["topics"] = [{"id": a.value, "title": t} for a, t in AGENDA_TITLES.items()]
     elif code == "no_data":
         payload["alternatives"] = await alternatives_for(ticker)
     gate = 2 if code == "out_of_scope_topic" else 3  # 관문2 주제 범위, 관문3 데이터
@@ -104,26 +104,29 @@ def _profile(user_id: str) -> Optional[UserProfile]:
 
 
 async def run_debate_job(job: dict, emit) -> JobOutcome:
-    if job["mode"] != "single":
-        raise JobFailed("compare_not_supported", "precheck")  # shortcut: 비교 모드 run_debate(#127) 연결 전까지
-    stored = job["companies"][0]
+    stored = {c["ticker"]: c for c in job["companies"]}  # 사용자가 고른 순서 그대로(dict는 순서 유지)
     data_as_of = str(job["data_as_of"])
+    query = job["query"] or ""
 
     async def fetch_evidence(company: CompanyMeta, agenda: AgendaId, query: str, as_of: Optional[str]):
         result = await invoke("get_agent_context", {
             "ticker": company.ticker, "agent_type": "debate", "query": query or None, "intent": agenda.value,
-            "as_of": as_of, "data_status": stored.get("data_status")}, caller="debate")
+            "as_of": as_of, "data_status": stored[company.ticker].get("data_status")}, caller="debate")
         if result.data is None:
             raise JobFailed("evidence_unavailable", "data_collected")
         return result.data
 
+    mentions = None
+    if job["mode"] == "compare" and query:  # 대칭 검색 질문에서 상대 종목 표기를 지울 때 쓴다(#127 7번)
+        mentions = (await invoke("extract_company_mentions", {"text": query}, caller="debate")).data
+
     run = await run_debate(
-        query=job["query"] or "",
-        company=CompanyMeta(ticker=stored["ticker"], company=stored["company"], sector=stored.get("sector") or "",
-                            data_tier=DataTier(stored["data_tier"])),
+        query=query,
+        companies=[CompanyMeta(ticker=c["ticker"], company=c["company"], sector=c.get("sector") or "",
+                               data_tier=DataTier(c["data_tier"])) for c in stored.values()],
         precheck=PrecheckResult.model_validate(job["precheck"]),
         fetch_evidence=fetch_evidence, trace_id=job.get("trace_id") or job["job_id"], data_as_of=data_as_of,
-        profile=await asyncio.to_thread(_profile, job["user_id"]), emit=emit,
+        profile=await asyncio.to_thread(_profile, job["user_id"]), emit=emit, mentions=mentions,
     )
     for u in run.usage:  # 토론 1건 토큰 상한·워커 동시 수 실측용(Design Doc 4.5)
         record_generation(f"llm:{u['node']}", model=u.get("model"), input_tokens=u.get("prompt_tokens"),
@@ -132,6 +135,7 @@ async def run_debate_job(job: dict, emit) -> JobOutcome:
                                     "attempts": u.get("attempts")})
     if run.removed_claim_ids:  # MVP는 결과에 고지 없이 로그만(#78)
         logger.info("검증 실패로 뺀 주장: %s %s", job["job_id"], run.removed_claim_ids)
-    ready = bool(stored.get("simulation_ready"))
+    # 비교 모드는 시뮬레이션이 없다(ADR 0013, #127 1번)
+    ready = job["mode"] == "single" and bool(job["companies"][0].get("simulation_ready"))
     return JobOutcome(run.result.model_dump(mode="json"), simulation_ready=ready,
                       completed_payload={"simulation_ready": ready})

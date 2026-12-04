@@ -65,3 +65,6 @@ def test_mvp_tools_register_with_schemas(monkeypatch):
     assert {"resolve_company", "get_agent_context", "search_documents", "suggest_alternatives", "get_metric"} <= names
     assert len(names) == 15
     assert "relational_db" not in registry.get("get_price_data").args_schema.model_fields
+    # 시뮬레이션 엔진 입력은 시뮬레이션만 부른다
+    assert "get_simulation_params" not in names
+    assert "get_simulation_params" in {spec.name for spec in registry.list_for("simulation")}

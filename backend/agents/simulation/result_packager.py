@@ -16,7 +16,7 @@ from __future__ import annotations
 import math
 from typing import Optional
 
-FAILURE_CODES = ("insufficient_history", "timeout", "worker_lost", "internal_error")  # 계약 SimulationFailure.error_code
+FAILURE_CODES = ("insufficient_history", "timeout", "worker_lost", "upstream_unavailable", "internal_error")  # 계약 SimulationFailure.error_code
 
 
 def _pct(log_pct: float) -> float:

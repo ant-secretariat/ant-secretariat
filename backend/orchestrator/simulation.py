@@ -68,7 +68,7 @@ async def run_simulation_job(job: dict, emit) -> JobOutcome:
     # run_simulation은 async지만 계산이 동기라 다른 job을 막지 않게 스레드에서 돌린다
     result = await asyncio.to_thread(asyncio.run, run_simulation(
         ticker=job["companies"][0]["ticker"], user_id=job["user_id"], agenda_2=_macro_agenda(debate["result"]),
-        as_of=str(job["data_as_of"])))  # 토론 기준일로 실행(#128). as_of 인자는 #146
+        as_of=str(job["data_as_of"]), invoke=invoke))  # 토론 기준일로 실행(#128). 데이터는 레지스트리로 조회
     if "error_code" in result:  # 계약 SimulationFailure
         logger.info("시뮬레이션 실패: %s %s %s", job["job_id"], result["error_code"], result.get("message"))
         raise JobFailed(result["error_code"], "simulation_started")

@@ -72,56 +72,29 @@ def test_summary_risk_metrics_and_representative_paths_with_any_path_count():
     assert base["percentile_paths"]["p50"][0] == pytest.approx(100000.0)
 
 
-def test_no_params_and_no_prices_is_refused(monkeypatch):
-    import crawling.db.postgres as pg
+def test_no_params_and_no_prices_is_refused():
     # 파라미터도 없고 시세도 없으면 거절
-    monkeypatch.setattr(pg, "connect", lambda: _FakeDB(None, []))
     with pytest.raises(mc.InsufficientHistoryError, match="시세가 없습니다"):
-        mc.load_engine_inputs("005930", "2026-11-25")
+        mc.build_engine_inputs("005930", "2026-11-25", {"params": None, "betas": None}, [])
 
 
 # ---- 단순 기준선으로 대체 (GARCH 파라미터를 쓸 수 없을 때) ----
-
-class _FakeDB:
-    """sim_params 한 행과 최근 종가 목록을 돌려주는 가짜 연결."""
-
-    def __init__(self, sim, closes):
-        self.sim, self.closes = sim, closes
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *exc):
-        return False
-
-    def execute(self, sql, params=None):
-        outer = self
-
-        class R:
-            def fetchone(self):
-                if "from sim_params" in sql:
-                    return outer.sim
-                return (None,)   # sensitivities 기준일 없음
-
-            def fetchall(self):
-                return outer.closes if "from price_data" in sql else []
-        return R()
-
 
 def _closes(n):
     from datetime import date, timedelta
     rng = np.random.default_rng(3)
     prices = 100 * np.exp(np.cumsum(rng.normal(0, 0.02, n)))
-    return [(date(2026, 1, 1) + timedelta(days=i), float(p)) for i, p in enumerate(prices)]
+    return [((date(2026, 1, 1) + timedelta(days=i)).isoformat(), float(p)) for i, p in enumerate(prices)]
 
 
-def test_nonstationary_params_fall_back_to_baseline(monkeypatch):
-    from datetime import date
+def _sim(status=None, reason=None, values=None):
+    params = None if status is None else {"as_of": "2026-11-23", "status": status, "status_reason": reason,
+                                          "model_id": mc.GARCH_MODEL_ID, "values": values}
+    return {"params": params, "betas": None}
 
-    import crawling.db.postgres as pg
-    sim = (date(2026, 11, 23), "not_converged", {"status_reason": "nonstationary"})
-    monkeypatch.setattr(pg, "connect", lambda: _FakeDB(sim, _closes(64)))
-    inputs = mc.load_engine_inputs("373220", "2026-11-25")
+
+def test_nonstationary_params_fall_back_to_baseline():
+    inputs = mc.build_engine_inputs("373220", "2026-11-25", _sim("not_converged", "nonstationary"), _closes(80))
     assert (inputs["mode"], inputs["fallback_reason"], len(inputs["baseline_returns"])) == ("baseline", "nonstationary", 63)
 
     r = mc.run_monte_carlo("373220", "2026-11-25", inputs=inputs, n_paths=3000,
@@ -132,16 +105,83 @@ def test_nonstationary_params_fall_back_to_baseline(monkeypatch):
     sigma = float(np.std(inputs["baseline_returns"], ddof=1))
     cum = mc.simulate_baseline(inputs["baseline_returns"], n_paths=20000)
     assert np.std(cum[:, -1]) == pytest.approx(sigma * np.sqrt(30), rel=0.03)
-    assert r["what_if"][0]["impact_pct"] is None   # 이 가짜 DB에는 민감도가 없음
+    assert r["what_if"][0]["impact_pct"] is None   # 민감도가 없음
 
 
-def test_short_history_uses_baseline_and_under_55_returns_is_refused(monkeypatch):
-    import crawling.db.postgres as pg
-    monkeypatch.setattr(pg, "connect", lambda: _FakeDB(None, _closes(56)))   # 파라미터 없음, 수익률 55개
-    assert mc.load_engine_inputs("0126Z0", "2026-11-25")["fallback_reason"] == "no_params"
-    monkeypatch.setattr(pg, "connect", lambda: _FakeDB(None, _closes(55)))   # 수익률 54개
+def test_short_history_uses_baseline_and_under_55_returns_is_refused():
+    assert mc.build_engine_inputs("0126Z0", "2026-11-25", _sim(), _closes(56))["fallback_reason"] == "no_params"
     with pytest.raises(mc.InsufficientHistoryError, match="54개뿐"):
-        mc.load_engine_inputs("0126Z0", "2026-11-25")
+        mc.build_engine_inputs("0126Z0", "2026-11-25", _sim(), _closes(55))   # 수익률 54개
+
+
+def test_error_status_does_not_expose_reason():
+    # error 상태의 사유(예외 메시지)는 데이터 함수가 내보내지 않는다. 상태 이름만 사유로 쓴다
+    assert mc.build_engine_inputs("005930", "2026-11-25", _sim("error"), _closes(70))["fallback_reason"] == "error"
+
+
+def test_garch_inputs_from_params_and_betas():
+    sim = {"params": {"as_of": "2026-11-23", "status": "ok", "status_reason": None, "model_id": mc.GARCH_MODEL_ID,
+                      "values": PARAMS},
+           "betas": {"as_of": "2026-11-23", "factors": [
+               {"factor": "USD_KRW", "method": "multi", "beta": 2.0, "ci_low": 0.5, "ci_high": 3.5,
+                "direction_uncertain": False, "factor_sigma": 3.1}]}}
+    inputs = mc.build_engine_inputs("005930", "2026-11-25", sim,
+                                    [("2026-11-25", 110.0), ("2026-11-23", 100.0), ("2026-11-24", 105.0)])
+    assert inputs["mode"] == "garch" and inputs["params"] is PARAMS
+    assert (inputs["params_as_of"], inputs["price_as_of"], inputs["current_price"]) == ("2026-11-23", "2026-11-25", 110.0)
+    assert len(inputs["returns_since_fit"]) == 2                     # 적합일 종가부터 기준일까지, 날짜순
+    assert inputs["sensitivities"][("USD_KRW", "multi")]["beta"] == 2.0 and inputs["sensitivities_as_of"] == "2026-11-23"
+
+
+class _Result:
+    def __init__(self, data, error=None):
+        self.data, self.error = data, error
+
+
+def _fake_invoke(sim, prices, calls):
+    async def invoke(name, args, *, caller):
+        calls.append((name, args, caller))
+        return sim if name == "get_simulation_params" else prices
+    return invoke
+
+
+def test_fetch_reads_through_registry_until_as_of():
+    import asyncio
+    calls = []
+    sim = _Result({"params": {"as_of": "2026-11-23", "status": "ok", "status_reason": None, "model_id": "m",
+                              "values": PARAMS}, "betas": None})
+    prices = _Result({"prices": [
+        {"price_date": "2026-11-25", "close": 110.0, "volume": 10},
+        {"price_date": "2026-11-24", "close": 999.0, "volume": 0},          # 거래정지일은 뺀다
+        {"price_date": "2026-11-23", "close": 100.0, "volume": 10}]})
+    inputs = asyncio.run(mc.fetch_engine_inputs("005930", "2026-11-25", _fake_invoke(sim, prices, calls)))
+
+    assert [(n, c) for n, _, c in calls] == [("get_simulation_params", "simulation"), ("get_price_data", "simulation")]
+    assert calls[0][1] == {"ticker": "005930", "as_of": "2026-11-25"}
+    assert calls[1][1] == {"ticker": "005930", "date_from": "2026-11-23", "date_to": "2026-11-25", "as_of": "2026-11-25"}
+    assert inputs["current_price"] == 110.0 and len(inputs["returns_since_fit"]) == 1
+
+
+def test_fetch_without_params_looks_back_for_baseline():
+    import asyncio
+    calls = []
+    prices = _Result({"prices": [{"price_date": d, "close": c, "volume": 1} for d, c in _closes(100)]})
+    inputs = asyncio.run(mc.fetch_engine_inputs("0126Z0", "2026-11-25",
+                                                _fake_invoke(_Result({"params": None, "betas": None}), prices, calls)))
+    assert calls[1][1]["date_from"] == "2026-05-29"                     # 기준일 180일 전
+    assert inputs["mode"] == "baseline" and len(inputs["baseline_returns"]) == 63
+
+
+@pytest.mark.parametrize("failing", ["get_simulation_params", "get_price_data"])
+def test_fetch_failure_is_not_no_data(failing):
+    import asyncio
+
+    async def invoke(name, args, *, caller):
+        if name == failing:
+            return _Result(None, f"{name}_failed")
+        return _Result({"params": None, "betas": None} if name == "get_simulation_params" else {"prices": []})
+    with pytest.raises(mc.UpstreamUnavailableError, match=failing):
+        asyncio.run(mc.fetch_engine_inputs("005930", "2026-11-25", invoke))
 
 
 def test_scenario_also_applies_to_baseline_paths():

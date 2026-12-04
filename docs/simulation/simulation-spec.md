@@ -168,7 +168,7 @@ macro_agenda, risk_agenda = (a if has_claims(a) else None for a in (agendas.get(
 | `error_code` | 언제 |
 | --- | --- |
 | `insufficient_history` | GARCH 파라미터를 쓸 수 없고 최근 64거래일 중 수익률도 55개 미만(보통은 버튼 단계에서 미리 걸러짐) |
-| `upstream_unavailable` | 데이터 조회 실패 |
+| `upstream_unavailable` | 데이터 조회(도구 레지스트리) 실패 |
 | `internal_error` | 그 밖의 오류 |
 
 - **단순 기준선으로 대체:** GARCH 파라미터를 쓸 수 없으면(지속성이 1에 붙은 수렴 실패 `nonstationary`, 이력 부족, 파라미터 없음) 최근 63거래일 변동성을 고정한 정규분포로 경로를 만들고 결과에 `model_id = baseline_vol63`과 사유를 표시합니다. 평가(#126)에서 범위 정확도가 GARCH와 같았던 방식이고, 시나리오(민감도)도 똑같이 적용합니다. 수익률이 55개 미만이면 그때만 거절합니다(데이터 에이전트 3개월 변동성과 같은 조건). 11/23 기준 T1 중 대체 대상은 수렴 실패 4종목(LG에너지솔루션·현대건설·LG유플러스·대덕전자)과 이력 부족 1종목(삼성에피스홀딩스)입니다.
@@ -211,7 +211,7 @@ macro_agenda, risk_agenda = (a if has_claims(a) else None for a in (agendas.get(
 | `quantiles` | 30일 뒤 수익률 5·25·50·75·95% 분위수 | % |
 | `fan_chart` | 날짜별(0일 = 현재가 … 30일) 가격 분위수 | 원 |
 | `what_if[]` | 변수(소문자), 방향, 충격 크기(`shock_sigma`, 1σ), 영향(`impact_pct`)과 95% 구간(`ci_low`·`ci_high`), 방향 확실 여부(`significant`) | % |
-| `historical_volatility_1m` | `get_derived_snapshot`의 최근 1개월 실현 변동성. 데이터 조회를 도구 레지스트리로 옮길 때 채움(그전에는 null) | 소수 |
+| `historical_volatility_1m` | `get_derived_snapshot`의 최근 1개월 실현 변동성(`price_trend.volatility_1m`). 비교용이라 조회에 실패하면 null | 소수 |
 | `seed`, `model_id`, `data_as_of` | 재현 정보. `model_id`는 `gjr_garch_fhs_v1` 또는 대체 기준선 `baseline_vol63` | – |
 
 - 계약 밖 키는 두 개입니다. `model_detail`(파라미터·시세·민감도 기준일, 경로 수, 대체 기준선 사유)과 `what_if_unavailable`(토론에서 나왔지만 베타가 없어 영향 크기를 내지 않는 시나리오, 예: 기준금리)입니다.
@@ -226,6 +226,7 @@ macro_agenda, risk_agenda = (a if has_claims(a) else None for a in (agendas.get(
 | 시세 이력 | 🟡 | 핵심 종목(T1) 100개, 3년(약 740거래일). 전 종목은 DB 용량 결정 뒤 |
 | 파라미터(`sim_params`) | ✅ | 키 `(종목, 기준일, 모델)`, 상태(정상·수렴 실패·이력 부족·오류), 계수와 잔차. 매달 1일 재적합, 과거 기준일 값은 지우지 않음. 11/23: 정상 95 · 수렴 실패 4 · 이력 부족 1 |
 | 민감도(`sensitivities`) | ✅ | 코스피·원/달러·국고채 3년(함께 회귀), 국고채 10년(단독). 30일 베타, 95% 신뢰구간, 1σ 변화 폭. 매달 재계산 |
+| 엔진 입력 조회 | ✅ | 도구 레지스트리로 조회(`caller="simulation"`). 파라미터·베타는 `get_simulation_params`(시뮬레이션만 부름), 시세는 `get_price_data`(GARCH는 적합일부터, 대체 기준선은 기준일 180일 전부터, 거래정지일 제외), 실현 변동성은 `get_derived_snapshot`. 모두 토론 기준일(`as_of`)까지 |
 | 월별 상관(`monthly_correlations`) | ✅ | 브렌트유·소비자물가·D램 수출물가, 최대 120개월, 1달 시차 |
 | 지수 | ✅ | `get_agent_context` 시뮬레이션 묶음의 `index_data`(코스피·코스닥 최근 750거래일) |
 | 파라미터 기준일 | ✅ | 같은 묶음의 `sim_params_as_of`·`simulation_ready`(토론 기준일 이전 가장 최근 `sim_params`, #103과 같은 규칙). 결과의 재현 정보에 씀 |
@@ -310,8 +311,9 @@ main의 에이전트 코드(`backend/agents/simulation/`)는 아직 v1입니다.
 | --- | --- | --- |
 | 평가 도구(walk-forward)와 단순 기준선, 자동 테스트 | 수경 | ✅ #126 |
 | 에이전트를 LSTM에서 파라미터 + 경로 생성 방식으로 교체(출발점 갱신 포함), 시나리오는 민감도 표로(8절) | 수경 | ✅ #146 |
-| 결과 모양 개편(계약 `SimulationResult`·`SimulationFailure`), 요약만 저장 | 수경 | 🟡 리뷰 중 |
-| 호출 모양 변경, 도구 레지스트리로 데이터 조회(파라미터는 토론 기준일 이전 가장 최근 `as_of`), 분류기 토큰 기록, `historical_volatility_1m` 채우기 | 수경 | ❌ 다음 PR |
+| 결과 모양 개편(계약 `SimulationResult`·`SimulationFailure`), 요약만 저장 | 수경 | ✅ #164 |
+| 도구 레지스트리로 데이터 조회(파라미터는 토론 기준일 이전 가장 최근 `as_of`), `historical_volatility_1m` 채우기 | 수경 | 🟡 리뷰 중 |
+| 호출 모양 변경(`debate_job_id`로 토론 매크로·리스크 아젠다 직접 읽기), 분류기 토큰 기록 | 수경 | ❌ 다음 PR |
 | 시뮬레이션 묶음에 지수·파라미터 기준일 추가 | 수경 | ✅ #134 |
 | 시뮬레이션 job, 버튼 엔드포인트, 시뮬레이션 가능 여부 내려 주기 | 태은 | ✅ #154(#161로 main 반영) |
 | 토론 결과에 아젠다 ID(`macro`, `risk`) 저장 | 유민 | ✅ `AgendaResult.id` |

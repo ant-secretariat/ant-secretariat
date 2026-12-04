@@ -105,7 +105,8 @@ def test_macro_is_one_item_with_direction_badges(tools):
     assert {b["ticker"] for b in envelope["data"]["badges"]} == {None}
 
 
-def test_macro_ignores_date_from_so_monthly_indicators_keep_previous_month(monkeypatch):
+def test_macro_reads_before_date_from_but_not_whole_history(monkeypatch):
+    # 월간 지표의 기간 시작 시점 값·직전 달 값이 필요해 date_from보다 앞부터 읽되, 전체 이력은 읽지 않는다
     seen = []
 
     async def fake_invoke(name, args, *, caller):
@@ -114,7 +115,9 @@ def test_macro_ignores_date_from_so_monthly_indicators_keep_previous_month(monke
 
     monkeypatch.setattr(data_client, "invoke", fake_invoke)
     asyncio.run(data_client.fetch_items("macro", [SAMSUNG], "2026-11-20", "2026-12-03", "2026-12-03"))
-    assert seen == [{"date_to": "2026-12-03", "as_of": "2026-12-03"}]
+    asyncio.run(data_client.fetch_items("macro", [SAMSUNG], None, None, "2026-12-03"))   # 기간 없음 → 기준일부터
+    assert seen == [{"date_from": "2025-09-16", "date_to": "2026-12-03", "as_of": "2026-12-03"},
+                    {"date_from": "2025-09-29", "date_to": None, "as_of": "2026-12-03"}]
 
 
 CPI = {"indicator_id": "CPI", "indicator_name": "소비자물가", "frequency": "monthly", "records": [

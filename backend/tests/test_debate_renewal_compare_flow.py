@@ -1,6 +1,7 @@
 """비교 모드 run_debate 테스트 (#127). LLM·데이터는 가짜로 주입한다."""
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 from types import SimpleNamespace
@@ -220,3 +221,34 @@ async def test_rejects_wrong_companies_for_compare(companies):
     with pytest.raises(ValueError):
         await run_debate(query="q", companies=companies, precheck=_pre([A.VALUATION]), fetch_evidence=fetch,
                          trace_id="t", data_as_of=None)
+
+
+def test_own_values_fill_bare_and_prefixed_ids_for_own_company_only():
+    from agents.debate_renewal.compare_flow import own_values
+    values = {"005930.per": "12.3배", "000660.per": "8.1배"}
+    assert own_values(values, "005930") == {"005930.per": "12.3배", "per": "12.3배"}
+
+
+async def test_bare_placeholder_in_company_debate_is_filled():
+    bundle = {"documents": {"results": [_doc("d1")]},
+              "metrics": [{"metric_id": "per", "name": "PER", "value": 12.3, "display": "12.3배",
+                           "chunk_id": "metric:005930:per:2026-11-10", "as_of": "2026-11-10"}]}
+    run, _ = await _run([A.VALUATION], llm=FakeLLM([A.VALUATION], bull_text="PER {{per}}"),
+                        rows={("005930", A.VALUATION): bundle})
+    assert run.result.comparison.axes[0].per_company["005930"].bull.claims[0].text == "PER 12.3배"
+
+
+async def test_fetch_concurrency_is_limited():
+    from agents.debate_renewal import compare_flow
+    state = {"now": 0, "max": 0}
+
+    async def fetch(company, agenda, query, as_of):
+        state["now"] += 1
+        state["max"] = max(state["max"], state["now"])
+        await asyncio.sleep(0.01)
+        state["now"] -= 1
+        return [_doc(f"{company.ticker}-{agenda.value}")]
+
+    await run_debate(query="q", companies=[SS, HX], precheck=_pre([A.VALUATION, A.RISK, A.GROWTH]), fetch_evidence=fetch,
+                     trace_id="t", data_as_of=None, llm_client=FakeLLM([A.VALUATION, A.RISK, A.GROWTH]))
+    assert state["max"] == compare_flow.FETCH_CONCURRENCY

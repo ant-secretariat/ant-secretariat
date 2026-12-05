@@ -35,6 +35,30 @@ def repair_targets(report: L1Report) -> tuple[dict[int, list[Issue]], dict[int, 
     return dict(bull), dict(bear), judge
 
 
+_AXIS_PATH = re.compile(r"^comparison\.axes\[(\d+)\]\.(?:per_company\[([0-9A-Z]{6})\]\.(bull|bear)|(axis_verdict))")
+
+
+def compare_repair_targets(report: L1Report, agendas: list) -> tuple[dict, dict, list[Issue]]:
+    """비교 모드 다시 생성할 노드: ((종목코드, 아젠다) → Bull 문제, (종목코드, 아젠다) → Bear 문제, Judge 문제).
+
+    축 번호는 결과 `comparison.axes` 순서(= precheck 아젠다 순서). `not_comparable_reason`은 코드가 쓰는 문장이라 대상이 아니다.
+    """
+    bull: dict = defaultdict(list)
+    bear: dict = defaultdict(list)
+    judge: list[Issue] = []
+    for issue in report.issues:
+        if issue.code == "duplicate_claim_id":
+            continue
+        m = _AXIS_PATH.match(issue.path)
+        if m and m.group(4):
+            judge.append(issue)
+        elif m:
+            (bull if m.group(3) == "bull" else bear)[(m.group(2), agendas[int(m.group(1))])].append(issue)
+        elif issue.path.startswith("judge."):
+            judge.append(issue)
+    return dict(bull), dict(bear), judge
+
+
 def feedback(issues: list[Issue]) -> str:
     lines = [f"- {i.code}" + (f" ({i.claim_id})" if i.claim_id else "") + (f": {i.detail}" if i.detail else "")
              for i in issues]

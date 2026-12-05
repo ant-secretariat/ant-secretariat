@@ -50,6 +50,31 @@ logger = logging.getLogger(__name__)
 KST = ZoneInfo("Asia/Seoul")
 
 
+# 근거 조회 동시 개수. get_agent_context 한 번이 DB 연결을 최대 6개까지 열어서, 6개(2종목 × 3축)를 한꺼번에 부르면
+# Supabase 세션 풀 한도(25)를 넘어 조회가 실패했다(실데이터 점검 2026-12-05). 단일 모드(아젠다 3개 병렬)와 같은 수로 둔다
+FETCH_CONCURRENCY = 3
+
+
+def _limited(fetch, limit: int):
+    sem = asyncio.Semaphore(limit)
+
+    async def call(*args):
+        async with sem:
+            return await fetch(*args)
+    return call
+
+
+def own_values(values: Mapping[str, str], ticker: str) -> dict:
+    """그 종목 Bull·Bear 문장을 채울 값. `{{종목코드.metric_id}}`와 접두어 없는 `{{metric_id}}`를 모두 자기 종목 값으로 채운다.
+
+    근거 행 문장이 "주장에 쓸 때는 {{eps}}로 쓴다"라서 LLM이 접두어 없이 쓰는 일이 잦다(실데이터 점검). 한 종목 토론 안에서는
+    뜻이 하나라 채워도 된다. 상대 종목 지표는 채우지 않고, 두 종목을 함께 보는 Judge 문장은 접두어가 있어야 채운다.
+    """
+    prefix = f"{ticker}."
+    mine = {k: v for k, v in values.items() if k.startswith(prefix)}
+    return {**mine, **{k[len(prefix):]: v for k, v in mine.items()}}
+
+
 class NoComparableAxisError(RuntimeError):
     """두 종목 모두 근거가 하나도 없음. 근거 조회 실패와 구분하려고 따로 둔다(#127 4번, 드문 경우라 로그로 먼저 본다)."""
 
@@ -88,6 +113,7 @@ async def run_compare(*, query: str, companies: list[CompanyMeta], precheck: Pre
     agendas = list(precheck.allowed_agendas)
     tickers = [c.ticker for c in companies]
     usage: list[dict] = []
+    fetch_evidence = _limited(fetch_evidence, FETCH_CONCURRENCY)
 
     queries = {c.ticker: query_for(query, c.ticker, mentions or []) for c in companies}
 
@@ -156,7 +182,7 @@ async def run_compare(*, query: str, companies: list[CompanyMeta], precheck: Pre
     # 2. 종목·축끼리 병렬로 Bull → Bear. 종목 단위로 실패를 가둔다
     #    raw: 종목코드·아젠다 접두어를 붙이기 전 출력(자리표시자는 자기 종목 지표로 채움). Bear는 raw Bull을 본다
     def own(t: str) -> dict:
-        return {k: v for k, v in values.items() if k.startswith(f"{t}.")}  # 상대 종목 지표로 채우지 않는다
+        return own_values(values, t)
 
     def metric_ids(t: str, a: AgendaId) -> list[str]:
         return [f"{t}.{m}" for m in contexts[(t, a)].metrics]

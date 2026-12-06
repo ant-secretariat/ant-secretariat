@@ -75,7 +75,8 @@ def own_values(values: Mapping[str, str], ticker: str) -> dict:
 
 
 class NoComparableAxisError(RuntimeError):
-    """두 종목 모두 근거가 하나도 없음. 근거 조회 실패와 구분하려고 따로 둔다(#127 4번, 드문 경우라 로그로 먼저 본다)."""
+    """비교할 축이 없음: 두 종목 모두 근거가 없거나, 둘 다 근거는 있는데 겹치는 축이 없음.
+    근거 조회 실패와 구분하려고 따로 둔다(#127 4번, 드문 경우라 로그로 먼저 본다, #180 리뷰)."""
 
 
 def presentation_order(companies: list[CompanyMeta], trace_id: str) -> list[CompanyMeta]:
@@ -173,7 +174,9 @@ async def run_compare(*, query: str, companies: list[CompanyMeta], precheck: Pre
         if len(has) == 1:
             dropped = companies[1 - companies.index(has[0])]
             return await single(has[0], dropped, failed=False, bundles=raw[has[0].ticker])
-        logger.warning("debate compare no evidence for both trace_id=%s tickers=%s", trace_id, tickers)
+        # 두 종목 모두 근거가 없거나, 둘 다 근거는 있는데 겹치는 축이 없는 경우. 어느 쪽인지 with_evidence로 가린다
+        logger.warning("debate compare no comparable axis trace_id=%s tickers=%s with_evidence=%s",
+                       trace_id, tickers, [c.ticker for c in has])
         raise NoComparableAxisError()
 
     # 2. 종목·축끼리 병렬로 Bull → Bear. 종목 단위로 실패를 가둔다

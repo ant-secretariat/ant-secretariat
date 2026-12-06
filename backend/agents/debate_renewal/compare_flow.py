@@ -16,7 +16,8 @@
   `NoComparableAxisError`(조회 실패와 구분, #127 4번).
 - 축마다 `as_of_dates`(종목별 근거 기준일)·`as_of_gap_warning`(30일 초과), 재무 기준이 다르면 Judge 입력에 한 줄(#127 5–8번).
 
-아직 하지 않는 것: 비교 모드 근거 부족 루프·1회 수정(PR 3). 지금은 L1에 걸린 Claim을 바로 뺀다.
+- 검증은 단일 모드와 같다: L1 → 근거 부족 루프(그 종목을 Claim 문장으로 다시 검색) → 문제 노드만 1회 수정 →
+  그래도 실패한 Claim은 뺀다. 수정 단계에서 한 종목 호출이 실패하면 단일로 바꾸지 않고 이전 출력을 둔다(그 Claim은 빠짐).
 """
 from __future__ import annotations
 
@@ -43,7 +44,7 @@ from agents.debate_renewal.schemas import (
 )
 from agents.debate_renewal.structured import from_bundle
 from agents.debate_renewal.validation.l1 import check_l1
-from agents.debate_renewal.validation.repair import drop_failed_claims
+from agents.debate_renewal.validation.repair import compare_repair_targets, drop_failed_claims, feedback
 
 logger = logging.getLogger(__name__)
 KST = ZoneInfo("Asia/Seoul")
@@ -106,7 +107,9 @@ async def run_compare(*, query: str, companies: list[CompanyMeta], precheck: Pre
                       trace_id: str, data_as_of: Optional[str], profile: UserProfile, emit, llm_client: Any,
                       mentions: Any = None):
     # 순환 import를 피하려고 함수 안에서 가져온다(service가 이 모듈을 부른다)
-    from agents.debate_renewal.service import DebateRun, _all, _call, _filled, _send, _usage, run_single
+    from agents.debate_renewal.service import (
+        GAP_TOP_K, DebateRun, _all, _call, _filled, _gap_fetch_all, _send, _usage, _with, run_single,
+    )
 
     agendas = list(precheck.allowed_agendas)
     tickers = [c.ticker for c in companies]
@@ -180,17 +183,28 @@ async def run_compare(*, query: str, companies: list[CompanyMeta], precheck: Pre
         raise NoComparableAxisError()
 
     # 2. 종목·축끼리 병렬로 Bull → Bear. 종목 단위로 실패를 가둔다
-    async def debate(c: CompanyMeta, a: AgendaId) -> CompanyDebate:
-        ev, metric_ids = ev_by[(c.ticker, a)], [f"{c.ticker}.{m}" for m in contexts[(c.ticker, a)].metrics]
-        own = own_values(values, c.ticker)
-        raw_bull = _filled(await _call("bull", a, bull_messages(c, a, ev, metric_ids), BullOutput, usage, llm_client),
-                           own)
-        bull = _prefixed(raw_bull, c.ticker, a)
-        await _role_completed(_send, emit, c.ticker, "bull", a, bull.claims)
-        raw_bear = await _call("bear", a, bear_messages(c, a, ev, raw_bull, metric_ids), BearOutput, usage, llm_client)
-        bear = _prefixed(_filled(raw_bear, own), c.ticker, a)
-        await _role_completed(_send, emit, c.ticker, "bear", a, bear.claims)
-        return CompanyDebate(bull=bull, bear=bear)
+    #    raw: 종목코드·아젠다 접두어를 붙이기 전 출력(자리표시자는 자기 종목 지표로 채움). Bear는 raw Bull을 본다
+    def own(t: str) -> dict:
+        return own_values(values, t)
+
+    def metric_ids(t: str, a: AgendaId) -> list[str]:
+        return [f"{t}.{m}" for m in contexts[(t, a)].metrics]
+
+    async def bull_of(c: CompanyMeta, a: AgendaId, fix: Optional[str] = None) -> BullOutput:
+        msgs = _with(bull_messages(c, a, ev_by[(c.ticker, a)], metric_ids(c.ticker, a)), fix)
+        bull = _filled(await _call("bull", a, msgs, BullOutput, usage, llm_client), own(c.ticker))
+        await _role_completed(_send, emit, c.ticker, "bull", a, _prefixed(bull, c.ticker, a).claims)
+        return bull
+
+    async def bear_of(c: CompanyMeta, a: AgendaId, bull: BullOutput, fix: Optional[str] = None) -> BearOutput:
+        msgs = _with(bear_messages(c, a, ev_by[(c.ticker, a)], bull, metric_ids(c.ticker, a)), fix)
+        bear = _filled(await _call("bear", a, msgs, BearOutput, usage, llm_client), own(c.ticker))
+        await _role_completed(_send, emit, c.ticker, "bear", a, _prefixed(bear, c.ticker, a).claims)
+        return bear
+
+    async def debate(c: CompanyMeta, a: AgendaId) -> tuple[BullOutput, BearOutput]:
+        bull = await bull_of(c, a)
+        return bull, await bear_of(c, a, bull)
 
     async def debate_all(c: CompanyMeta) -> list:
         return await _all([debate(c, a) for a in comparable])
@@ -199,54 +213,96 @@ async def run_compare(*, query: str, companies: list[CompanyMeta], precheck: Pre
     split = survivor(done)
     if split:
         return await single(*split, failed=True, bundles=raw[split[0].ticker])
-    debated = {(c.ticker, a): d for c, ds in zip(companies, done) for a, d in zip(comparable, ds)}
+    outs = {(c.ticker, a): d for c, ds in zip(companies, done) for a, d in zip(comparable, ds)}
 
-    # 3. 비교 Judge: 제시 순서 무작위
-    axes_in = [(a, {t: debated[(t, a)] for t in tickers}) for a in comparable]
+    def debated(t: str, a: AgendaId) -> CompanyDebate:
+        bull, bear = outs[(t, a)]
+        return CompanyDebate(bull=_prefixed(bull, t, a), bear=_prefixed(bear, t, a))
+
+    # 3. 비교 Judge(제시 순서 무작위) → 조립
     bundles = [[raw[t][a] for t in tickers] for a in comparable]
     notes = {a: BASIS_MISMATCH_NOTE for a, (x, y) in zip(comparable, bundles)  # #127 8번
              if isinstance(x, Mapping) and isinstance(y, Mapping) and financial_basis_differs(x, y)}
-    judged = await complete_structured(
-        judge_compare_messages(presentation_order(companies, trace_id), axes_in, pool.all(), profile, notes),
-        JudgeCompareOutput, client=llm_client)
-    usage.append(_usage("judge", None, judged))
-    verdicts, judge = to_compare(judged.output, profile)
-    verdicts, judge = {a: _filled(v, values) for a, v in verdicts.items()}, _filled(judge, values)  # Judge 문장
-    bad = [a.value for a in comparable if a not in verdicts or verdicts[a].stronger not in {*tickers, "tie"}]
-    if bad or set(judge.per_company_verdict) != set(tickers):  # 판정 없는 축·종목을 임의로 채우지 않는다
-        logger.warning("debate judge invalid compare trace_id=%s axes=%s companies=%s",
-                       trace_id, bad, sorted(judge.per_company_verdict))
-        raise LLMOutputInvalidError()
-    await _send(emit, "judge_completed", {})
 
-    def axis(a: AgendaId) -> ComparisonAxis:
-        dates = {t: evidence_as_of(contexts[(t, a)].rows) for t in tickers}  # #127 5·6번
-        dated = {"as_of_dates": {t: d for t, d in dates.items() if d}, "as_of_gap_warning": as_of_gap_warning(dates)}
-        if a not in comparable:
-            return ComparisonAxis(agenda_id=a, comparable=False, not_comparable_reason=not_comparable_reason(missing[a]),
-                                  **dated)
-        return ComparisonAxis(agenda_id=a, comparable=True, per_company={t: debated[(t, a)] for t in tickers},
-                              axis_verdict=verdicts[a], **dated)
+    async def judge_and_build(fix: Optional[str] = None) -> DebateResult:
+        axes_in = [(a, {t: debated(t, a) for t in tickers}) for a in comparable]
+        judged = await complete_structured(
+            _with(judge_compare_messages(presentation_order(companies, trace_id), axes_in, pool.all(), profile, notes),
+                  fix), JudgeCompareOutput, client=llm_client)
+        usage.append(_usage("judge", None, judged))
+        verdicts, judge = to_compare(judged.output, profile)
+        verdicts, judge = {a: _filled(v, values) for a, v in verdicts.items()}, _filled(judge, values)  # Judge 문장
+        bad = [a.value for a in comparable if a not in verdicts or verdicts[a].stronger not in {*tickers, "tie"}]
+        if bad or set(judge.per_company_verdict) != set(tickers):  # 판정 없는 축·종목을 임의로 채우지 않는다
+            logger.warning("debate judge invalid compare trace_id=%s axes=%s companies=%s",
+                           trace_id, bad, sorted(judge.per_company_verdict))
+            raise LLMOutputInvalidError()
+        await _send(emit, "judge_completed", {})
 
-    axes = [axis(a) for a in agendas]
-    result = DebateResult(
-        meta=DebateMeta(
-            trace_id=trace_id, data_as_of=data_as_of,
-            generated_at=datetime.now(KST).isoformat(timespec="seconds"), prompt_version=PROMPT_VERSION,
-            model=judged.model, mode="compare", companies=companies,
-            data_richness="rich" if all(c.data_tier == DataTier.REPORT for c in companies) else "limited"),
-        scope=Scope(verdict=precheck.verdict, excluded=precheck.excluded, selection_reason=precheck.selection_reason),
-        flags=precheck.flags, selected_agendas=agendas, comparison=Comparison(axes=axes), evidence=pool.all(),
-        judge=judge)
+        def axis(a: AgendaId) -> ComparisonAxis:
+            dates = {t: evidence_as_of(contexts[(t, a)].rows) for t in tickers}  # #127 5·6번
+            dated = {"as_of_dates": {t: d for t, d in dates.items() if d}, "as_of_gap_warning": as_of_gap_warning(dates)}
+            if a not in comparable:
+                return ComparisonAxis(agenda_id=a, comparable=False,
+                                      not_comparable_reason=not_comparable_reason(missing[a]), **dated)
+            return ComparisonAxis(agenda_id=a, comparable=True, per_company={t: debated(t, a) for t in tickers},
+                                  axis_verdict=verdicts[a], **dated)
 
-    # 4. L1. 근거 부족 루프·1회 수정은 PR 3. 지금은 걸린 Claim을 빼고 로그로 남긴다
+        return DebateResult(
+            meta=DebateMeta(
+                trace_id=trace_id, data_as_of=data_as_of,
+                generated_at=datetime.now(KST).isoformat(timespec="seconds"), prompt_version=PROMPT_VERSION,
+                model=judged.model, mode="compare", companies=companies,
+                data_richness="rich" if all(c.data_tier == DataTier.REPORT for c in companies) else "limited"),
+            scope=Scope(verdict=precheck.verdict, excluded=precheck.excluded,
+                        selection_reason=precheck.selection_reason),
+            flags=precheck.flags, selected_agendas=agendas, comparison=Comparison(axes=[axis(a) for a in agendas]),
+            evidence=pool.all(), judge=judge)
+
+    result = await judge_and_build()
     await _send(emit, "verifying", {})
     report = check_l1(result)
+    if report.ok:
+        return DebateRun(result=result, l1=report, usage=usage)
+
+    # 4. 근거 부족 루프: 근거 없는 Claim의 문장으로 그 종목을 다시 검색해 gap_fill 근거로 더한다
+    claim_at = {_rename(t, a, c.claim_id): (t, a, c.text)
+                for (t, a), pair in outs.items() for out in pair for c in out.claims}
+    gaps = [claim_at[cid] for cid in report.ungrounded_claim_ids() if cid in claim_at]
+    by_co = {c.ticker: (c, [(a, text) for t, a, text in gaps if t == c.ticker]) for c in companies}
+    found = await asyncio.gather(*(_gap_fetch_all(fetch_evidence, c, g, data_as_of, trace_id)
+                                   for c, g in by_co.values() if g))
+    for (c, g), rows_list in zip([v for v in by_co.values() if v[1]], found):
+        for (a, _), rows in zip(g, rows_list):
+            if rows is None:  # 이 보완 검색은 실패: 보완 없이 1회 수정으로
+                continue
+            docs = [r for r in from_bundle(rows).rows if r.get("document_type") != "structured"]
+            key = (c.ticker, a)
+            ev_by[key] += [e for e in pool.add(docs[:GAP_TOP_K], source="gap_fill") if e not in ev_by[key]]
+
+    # 5. 1회 수정: 문제가 있는 노드만. Bull을 다시 쓰면 그 Bull을 반박하는 Bear도. 다시 쓰다 실패하면 이전 출력을 둔다
+    bull_fix, bear_fix, judge_fix = compare_repair_targets(report, agendas)
+
+    async def redo(key: tuple[str, AgendaId]) -> None:
+        c, a = by_co[key[0]][0], key[1]
+        bull = await bull_of(c, a, feedback(bull_fix[key])) if key in bull_fix else outs[key][0]
+        bear = await bear_of(c, a, bull, feedback(bear_fix.get(key, [])) if key in bear_fix else None)
+        outs[key] = (bull, bear)
+
+    keys = sorted(set(bull_fix) | set(bear_fix), key=lambda k: (k[0], k[1].value))
+    for key, err in zip(keys, await _isolated([redo(k) for k in keys])):
+        if isinstance(err, BaseException):
+            logger.warning("debate compare repair failed trace_id=%s ticker=%s agenda=%s error=%s",
+                           trace_id, key[0], key[1].value, type(err).__name__)
+    result = await judge_and_build(feedback(judge_fix) if judge_fix else None)
+    report = check_l1(result)
+
+    # 6. 그래도 실패한 Claim은 빼고 로그로 남긴다
     result, removed = drop_failed_claims(result, report)
     if removed:
         report = check_l1(result)
         logger.info("debate partial trace_id=%s removed=%s", trace_id, removed)
-    return DebateRun(result=result, l1=report, usage=usage, removed_claim_ids=removed)
+    return DebateRun(result=result, l1=report, usage=usage, repaired=True, removed_claim_ids=removed)
 
 
 def _rename(ticker: str, agenda: AgendaId, cid: str) -> str:

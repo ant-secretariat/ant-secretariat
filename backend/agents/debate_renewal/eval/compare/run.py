@@ -9,7 +9,8 @@
   프롬프트 전후 비교는 같은 캐시로 돌린다. 캐시와 출력에는 근거 본문이 들어 있어 git에 올리지 않는다.
 - 제시 순서: `presentation_order(trace_id)`가 정한다. 두 순서가 나오는 trace_id를 골라 같은 쌍을 두 번 돌린다.
 - 한 실행 실패는 failures.jsonl에 남기고 다음으로 간다. 이미 있는 (쌍, 순서)는 건너뛴다.
-- 데이터 함수는 기본 로더 안에서만 import한다.
+- 데이터 함수는 기본 로더 안에서만 import한다. 단 `core.config`는 맨 위에서 먼저 읽는다: debate_renewal import
+  체인이 crawling 설정을 먼저 만들면 backend/.env의 DB 주소가 안 보인다.
 """
 from __future__ import annotations
 
@@ -25,6 +26,7 @@ from collections import Counter
 from pathlib import Path
 from typing import Any, Optional
 
+import core.config  # noqa: F401,I001  backend/.env를 crawling 설정보다 먼저 읽는다
 from agents.debate_renewal.compare_flow import presentation_order
 from agents.debate_renewal.schemas import CompanyMeta
 
@@ -96,8 +98,6 @@ def _cached(fetch, cache: Optional[Path], pair_id: str):
 
 
 async def run_pair(pair: dict, as_of: str, orders: list[str], out: Path, cache: Optional[Path], done: set) -> list[dict]:
-    import core.config  # noqa: F401  backend/.env
-    import crawling.config.settings  # noqa: F401  data-pipeline/.env
     from agents.debate_renewal.contracts import DataTier
     from agents.debate_renewal.precheck import company_context, data_status_provider, precheck
     from agents.debate_renewal.service import run_debate

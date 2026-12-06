@@ -112,7 +112,14 @@ async def run_debate(
         return await run_compare(query=query, companies=companies, precheck=precheck, fetch_evidence=fetch_evidence,
                                  trace_id=trace_id, data_as_of=data_as_of, profile=profile, emit=emit,
                                  llm_client=llm_client, mentions=mentions)
-    company = companies[0]
+    return await run_single(query=query, company=companies[0], precheck=precheck, fetch_evidence=fetch_evidence,
+                            trace_id=trace_id, data_as_of=data_as_of, profile=profile, emit=emit, llm_client=llm_client)
+
+
+async def run_single(*, query: str, company: CompanyMeta, precheck: PrecheckResult, fetch_evidence: EvidenceFetcher,
+                     trace_id: str, data_as_of: Optional[str], profile: UserProfile, emit: Emit,
+                     llm_client: Any) -> DebateRun:
+    """단일 모드 흐름. 비교 모드에서 한 종목만 남으면 compare_flow도 이걸 부른다(#127 2번)."""
     agendas = list(precheck.allowed_agendas)
     usage: list[dict] = []
 

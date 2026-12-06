@@ -18,6 +18,11 @@ from crawling.config.settings import SETTINGS, Settings
 MAX_CONNECTIONS = int(os.getenv("DB_MAX_CONNECTIONS", "20"))
 CONNECT_WAIT_SECONDS = float(os.getenv("DB_CONNECT_WAIT_SECONDS", "30"))
 _slots = threading.BoundedSemaphore(MAX_CONNECTIONS)
+# 서버 쪽 prepared statement를 쓰지 않는다. Supabase Transaction pooler(포트 6543)는 트랜잭션마다 다른 서버 연결로
+# 보낼 수 있어서, psycopg가 같은 문장을 5번째부터 자동으로 prepare하면 "prepared statement does not exist"로 실패한다.
+# Session pooler(5432)에서도 그대로 동작한다(자동 prepare만 꺼져 반복 조회가 아주 조금 느려질 수 있음).
+# 그 밖에 우리가 쓰는 임시 테이블(on commit drop)·행 잠금·advisory_xact_lock은 모두 트랜잭션 안에서만 쓰여 두 방식 모두 된다.
+PREPARE_THRESHOLD = None
 
 
 class _LimitedConnection(psycopg.Connection):
@@ -42,7 +47,8 @@ def connect(settings: Settings | None = None) -> psycopg.Connection:
         raise RuntimeError(f"DB 연결 상한({MAX_CONNECTIONS}개)에서 {CONNECT_WAIT_SECONDS:.0f}초를 기다렸지만 자리가 나지 않았습니다")
     try:
         # autocommit: upsert마다 자체 트랜잭션을 열어 임시 테이블이 커밋과 함께 사라지게 한다
-        connection = _LimitedConnection.connect(settings.supabase_db_url, autocommit=True)
+        connection = _LimitedConnection.connect(settings.supabase_db_url, autocommit=True,
+                                                prepare_threshold=PREPARE_THRESHOLD)
     except BaseException:
         _slots.release()
         raise

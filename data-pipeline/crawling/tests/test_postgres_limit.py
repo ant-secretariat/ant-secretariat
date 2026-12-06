@@ -62,3 +62,16 @@ def test_failed_connect_returns_slot(monkeypatch, limited):
     for _ in range(3):   # 상한 2보다 많이 실패해도 자리가 새지 않음
         with pytest.raises(OSError):
             pg.connect(FakeSettings())
+
+
+def test_connect_disables_server_prepared_statements(monkeypatch, limited):
+    # Transaction pooler(6543)에서도 되게 자동 prepare를 끈다. autocommit도 그대로
+    seen = {}
+
+    def capture(cls, *a, **k):
+        seen.update(k)
+        return limited()
+
+    monkeypatch.setattr(pg._LimitedConnection, "connect", classmethod(capture))
+    pg.connect(FakeSettings()).close()
+    assert seen == {"autocommit": True, "prepare_threshold": None}

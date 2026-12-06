@@ -4,7 +4,9 @@
     python -m agents.debate_renewal.eval.compare.run --out <폴더> [--cache <폴더>] [--ids p01,p02] [--one-order]
 
 - 지표: 축 판정 `tie` 비율, 종목 판정 `neutral` 비율, 제시 순서를 바꿨을 때 축 판정이 달라진 비율(#127 9번),
-  단일 전환 수, 지연·토큰, 1회 수정·뺀 주장.
+  축 이유에 두 종목 근거를 모두 인용한 비율(`both_cited`, tie만 따로), 단일 전환 수, 지연·토큰, 1회 수정·뺀 주장.
+  tie 자체는 정상 결과로 보고, 이유에 두 종목 근거가 없는 "빈 tie"를 줄이는 것이 목표다(#188).
+- `--rescore`: 저장된 실행 결과(JSON)로 인용 지표만 다시 계산한다. LLM을 부르지 않는다.
 - 같은 근거: `--cache`를 주면 받은 근거 묶음을 (쌍, 종목, 아젠다, 질문)마다 저장하고 다음 실행에서 다시 쓴다.
   프롬프트 전후 비교는 같은 캐시로 돌린다. 캐시와 출력에는 근거 본문이 들어 있어 git에 올리지 않는다.
 - 제시 순서: `presentation_order(trace_id)`가 정한다. 두 순서가 나오는 trace_id를 골라 같은 쌍을 두 번 돌린다.
@@ -19,6 +21,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import re
 import statistics
 import sys
 import time
@@ -32,6 +35,19 @@ from agents.debate_renewal.schemas import CompanyMeta
 
 logger = logging.getLogger(__name__)
 PAIRS = Path(__file__).with_name("pairs.json")
+_EVIDENCE_REF = re.compile(r"(?<![A-Za-z0-9])S\d+(?!\d)")
+
+
+def cited_tickers(axis: dict) -> list[str]:
+    """축 이유(reason)가 인용한 evidence_id가 어느 종목 토론의 근거인지. 두 종목 토론에 모두 쓰인 근거는 둘 다로 센다."""
+    owner: dict[str, set[str]] = {}
+    for ticker, debate in (axis.get("per_company") or {}).items():
+        for side in ("bull", "bear"):
+            for claim in (debate.get(side) or {}).get("claims") or []:
+                for ev in claim.get("evidence_ids") or []:
+                    owner.setdefault(ev, set()).add(ticker)
+    reason = (axis.get("axis_verdict") or {}).get("reason") or ""
+    return sorted({t for ref in _EVIDENCE_REF.findall(reason) for t in owner.get(ref, ())})
 
 
 def order_trace_ids(pair_id: str, companies: list[CompanyMeta]) -> dict[str, str]:
@@ -54,6 +70,8 @@ def run_row(pair: dict, order: str, run, secs: float) -> dict:
            "repaired": run.repaired, "removed": len(run.removed_claim_ids), "axes": {}, "stances": {}}
     if r.comparison:
         row["axes"] = {ax.agenda_id.value: ax.axis_verdict.stronger for ax in r.comparison.axes if ax.axis_verdict}
+        row["cited"] = {ax["agenda_id"]: cited_tickers(ax) for ax in r.comparison.model_dump(mode="json")["axes"]
+                        if ax.get("axis_verdict")}
         row["stances"] = {t: v.stance for t, v in r.judge.per_company_verdict.items()}
     return row
 
@@ -68,6 +86,7 @@ def summarize(rows: list[dict]) -> dict:
         by_pair.setdefault(r["pair"], {})[r["order"]] = r["axes"]
     flips = [ab[a] != ba[a] for runs in by_pair.values() if {"ab", "ba"} <= set(runs)
              for ab, ba in [(runs["ab"], runs["ba"])] for a in ab if a in ba]
+    both = [(s, len(r["cited"].get(a, [])) == 2) for r in compare if "cited" in r for a, s in r["axes"].items()]
     secs = [r["secs"] for r in rows]
     tokens = [r["prompt_tokens"] + r["completion_tokens"] for r in rows]
     rate = lambda hits, total: round(hits / total, 3) if total else None
@@ -76,6 +95,8 @@ def summarize(rows: list[dict]) -> dict:
         "axes": len(axes), "tie_rate": rate(axes.count("tie"), len(axes)),
         "stance": dict(Counter(stances)), "neutral_rate": rate(stances.count("neutral"), len(stances)),
         "order_pairs": len(flips), "order_flip_rate": rate(sum(flips), len(flips)),
+        "both_cited_rate": rate(sum(ok for _, ok in both), len(both)),
+        "tie_both_cited_rate": rate(sum(ok for s, ok in both if s == "tie"), sum(s == "tie" for s, _ in both)),
         "secs_p50": statistics.median(secs) if secs else None, "secs_max": max(secs) if secs else None,
         "tokens_p50": statistics.median(tokens) if tokens else None,
         "repaired": sum(r["repaired"] for r in rows), "removed_claims": sum(r["removed"] for r in rows),
@@ -136,14 +157,34 @@ async def run_pair(pair: dict, as_of: str, orders: list[str], out: Path, cache: 
     return rows
 
 
+def rescore(out: Path) -> list[dict]:
+    """rows.jsonl의 각 실행을 저장된 결과 JSON으로 다시 읽어 `cited`를 채운다."""
+    rows = []
+    for line in (out / "rows.jsonl").read_text(encoding="utf-8").splitlines():
+        row = json.loads(line)
+        path = out / f"{row['pair']}-{row['order']}.json"
+        if row["mode"] == "compare" and path.exists():
+            axes = json.loads(path.read_text(encoding="utf-8"))["comparison"]["axes"]
+            row["cited"] = {ax["agenda_id"]: cited_tickers(ax) for ax in axes if ax.get("axis_verdict")}
+        rows.append(row)
+    (out / "rows.jsonl").write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows), encoding="utf-8")
+    return rows
+
+
 def main(argv: Optional[list[str]] = None) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", required=True, type=Path)
     ap.add_argument("--cache", type=Path)
     ap.add_argument("--ids")
     ap.add_argument("--one-order", action="store_true", help="사용자 순서(ab)만 돌림")
+    ap.add_argument("--rescore", action="store_true", help="저장된 결과로 인용 지표만 다시 계산")
     args = ap.parse_args(argv)
     spec = json.loads(PAIRS.read_text(encoding="utf-8"))
+    if args.rescore:
+        summary = {"version": spec["version"], **summarize(rescore(args.out))}
+        (args.out / "summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=1), encoding="utf-8")
+        print(json.dumps(summary, ensure_ascii=False, indent=1))
+        return 0
     pairs = [p for p in spec["pairs"] if not args.ids or p["id"] in args.ids.split(",")]
     orders = ["ab"] if args.one_order else ["ab", "ba"]
     args.out.mkdir(parents=True, exist_ok=True)

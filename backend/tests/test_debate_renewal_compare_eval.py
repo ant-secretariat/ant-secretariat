@@ -6,7 +6,7 @@ import re
 
 from agents.debate_renewal.compare_flow import presentation_order
 from agents.debate_renewal.contracts import AgendaId, DataTier
-from agents.debate_renewal.eval.compare.run import PAIRS, order_trace_ids, summarize
+from agents.debate_renewal.eval.compare.run import PAIRS, cited_tickers, order_trace_ids, summarize
 from agents.debate_renewal.schemas import CompanyMeta
 
 SS = CompanyMeta(ticker="005930", company="삼성전자", sector="IT", data_tier=DataTier.REPORT)
@@ -46,3 +46,24 @@ def test_summarize_counts_ties_neutral_and_order_flips():
     assert s["axes"] == 4 and s["tie_rate"] == 0.5
     assert s["neutral_rate"] == 0.75
     assert s["order_pairs"] == 2 and s["order_flip_rate"] == 0.5  # risk만 순서에 따라 달라짐
+
+
+def _axis(reason, a_ids, b_ids):
+    side = lambda ids: {"claims": [{"evidence_ids": ids}]}
+    return {"per_company": {"005930": {"bull": side(a_ids), "bear": side([])},
+                            "000660": {"bull": side(b_ids), "bear": side([])}},
+            "axis_verdict": {"stronger": "tie", "reason": reason}}
+
+
+def test_cited_tickers_maps_reason_refs_to_companies():
+    assert cited_tickers(_axis("삼성은 (S1, S4), 하이닉스는 S12", ["S1"], ["S12"])) == ["000660", "005930"]
+    assert cited_tickers(_axis("삼성은 S1만", ["S1"], ["S12"])) == ["005930"]
+    assert cited_tickers(_axis("S121은 없는 근거, XS12도 아님", ["S1"], ["S12"])) == []
+
+
+def test_summarize_counts_tie_reasons_citing_both_companies():
+    rows = [dict(_row("p01", "ab", {"valuation": "tie", "risk": "005930"}, {}),
+                 cited={"valuation": ["000660", "005930"], "risk": ["005930"]}),
+            dict(_row("p02", "ab", {"valuation": "tie"}, {}), cited={"valuation": []})]
+    s = summarize(rows)
+    assert s["both_cited_rate"] == round(1 / 3, 3) and s["tie_both_cited_rate"] == 0.5

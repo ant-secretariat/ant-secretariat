@@ -109,6 +109,10 @@ def test_failure_follows_contract():
     assert failure("005930", "no_such_code", "x")["error_code"] == "internal_error"   # 계약 enum 밖은 internal_error
 
 
+def _no_debate(debate_job_id):
+    return {"agendas": []}
+
+
 class _Result:
     def __init__(self, data, error=None):
         self.data, self.error = data, error
@@ -125,7 +129,7 @@ def _service_env(monkeypatch, snapshot=_Result({"price_trend": {"volatility_1m":
         calls.append((name, args, caller))
         return snapshot
 
-    monkeypatch.setattr(service, "classify_risk_factors", lambda macro_agenda: [])
+    monkeypatch.setattr(service, "classify_risk_factors", lambda **kw: [])
     monkeypatch.setattr(service, "fetch_engine_inputs", fake_fetch)
     monkeypatch.setattr(service, "run_monte_carlo", lambda **kw: mc.run_monte_carlo(n_paths=500, **kw))
     return fake_invoke, calls
@@ -142,7 +146,7 @@ def test_service_returns_failure_without_leaking_exception(monkeypatch, error, c
         raise error
 
     monkeypatch.setattr(service, "fetch_engine_inputs", boom)
-    result = asyncio.run(service.run_simulation("005930", "u1", {}, as_of="2026-11-25", invoke=invoke))
+    result = asyncio.run(service.run_simulation("005930", "u1", "debate_1", as_of="2026-11-25", invoke=invoke, load_debate_result=_no_debate))
     assert result["error_code"] == code
     assert "secret" not in result["message"] and "price_unavailable" not in result["message"]
 
@@ -154,7 +158,7 @@ def test_upstream_failure_is_upstream_unavailable(monkeypatch):
         raise mc.UpstreamUnavailableError("get_simulation_params: x")
 
     monkeypatch.setattr(service, "fetch_engine_inputs", boom)
-    result = asyncio.run(service.run_simulation("005930", "u1", {}, as_of="2026-11-25", invoke=invoke))
+    result = asyncio.run(service.run_simulation("005930", "u1", "debate_1", as_of="2026-11-25", invoke=invoke, load_debate_result=_no_debate))
     assert result["error_code"] == "upstream_unavailable"
     assert result["message"] == service.INTERNAL_ERROR_MESSAGE
 
@@ -162,13 +166,14 @@ def test_upstream_failure_is_upstream_unavailable(monkeypatch):
 def test_service_does_not_need_user_profile(monkeypatch):
     # 온보딩 전 사용자도 돈다: 성향을 읽지 않는다
     invoke, _ = _service_env(monkeypatch)
-    result = asyncio.run(service.run_simulation("005930", "not_onboarded", {}, as_of="2026-11-25", invoke=invoke))
+    result = asyncio.run(service.run_simulation("005930", "not_onboarded", "debate_1", as_of="2026-11-25", invoke=invoke,
+                                               load_debate_result=_no_debate))
     assert "error_code" not in result and result["ticker"] == "005930"
 
 
 def test_historical_volatility_from_derived_snapshot(monkeypatch):
     invoke, calls = _service_env(monkeypatch)
-    result = asyncio.run(service.run_simulation("005930", "u1", {}, as_of="2026-11-25", invoke=invoke))
+    result = asyncio.run(service.run_simulation("005930", "u1", "debate_1", as_of="2026-11-25", invoke=invoke, load_debate_result=_no_debate))
     assert result["historical_volatility_1m"] == 0.42
     assert calls == [("get_derived_snapshot", {"ticker": "005930", "as_of": "2026-11-25"}, "simulation")]
 
@@ -176,7 +181,7 @@ def test_historical_volatility_from_derived_snapshot(monkeypatch):
 def test_historical_volatility_failure_is_null_not_failure(monkeypatch):
     # 비교용 값이라 조회에 실패해도 시뮬레이션은 끝낸다
     invoke, _ = _service_env(monkeypatch, snapshot=_Result(None, "get_derived_snapshot_failed"))
-    result = asyncio.run(service.run_simulation("005930", "u1", {}, as_of="2026-11-25", invoke=invoke))
+    result = asyncio.run(service.run_simulation("005930", "u1", "debate_1", as_of="2026-11-25", invoke=invoke, load_debate_result=_no_debate))
     assert "error_code" not in result and result["historical_volatility_1m"] is None
 
 

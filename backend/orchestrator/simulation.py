@@ -1,14 +1,13 @@
 """시뮬레이션 버튼 (오케스트레이터 기획서 6.3, ADR 0013).
 
 API 쪽 start_simulation: 토론 job 상태·기간 → 버튼 시 재판정 → 재사용 → job 생성(사용자 한도는 인덱스가 409).
-워커 쪽 run_simulation_job: 토론 결과의 매크로 아젠다와 토론 기준일로 run_simulation을 부른다.
+워커 쪽 run_simulation_job: 토론 job ID와 토론 기준일로 run_simulation을 부른다.
 """
 from __future__ import annotations
 
 import asyncio
 import logging
 from datetime import date
-from typing import Optional
 
 from agents.simulation.service import run_simulation
 from contracts.envelope import job_started, make_reason, rejected, response_meta
@@ -52,22 +51,12 @@ async def start_simulation(debate_job_id: str) -> dict:
 
 # --- 워커 -------------------------------------------------------------------
 
-def _macro_agenda(debate_result: Optional[dict]) -> dict:
-    """토론 결과의 매크로 아젠다 → run_simulation의 agenda_2 모양. 매크로를 안 다뤘으면 빈 dict(충격 없이 실행)."""
-    for agenda in (debate_result or {}).get("agendas") or []:
-        if agenda["id"] == "macro":
-            return {"bull_summary": agenda["verdict"]["reason"],
-                    "bull_arguments": " ".join(c["text"] for c in agenda["bull"]["claims"]),
-                    "bear_arguments": " ".join(c["text"] for c in agenda["bear"]["claims"])}
-    return {}
-
-
 async def run_simulation_job(job: dict, emit) -> JobOutcome:
-    debate = await asyncio.to_thread(job_store.get_job, job["debate_job_id"])
     await emit("simulation_started", {})
-    # run_simulation은 async지만 계산이 동기라 다른 job을 막지 않게 스레드에서 돌린다
+    # run_simulation은 async지만 계산이 동기라 다른 job을 막지 않게 스레드에서 돌린다.
+    # 토론 결과(매크로·리스크 아젠다)는 run_simulation이 debate_job_id로 직접 읽는다(계약 RunSimulationInput)
     result = await asyncio.to_thread(asyncio.run, run_simulation(
-        ticker=job["companies"][0]["ticker"], user_id=job["user_id"], agenda_2=_macro_agenda(debate["result"]),
+        ticker=job["companies"][0]["ticker"], user_id=job["user_id"], debate_job_id=job["debate_job_id"],
         as_of=str(job["data_as_of"]), invoke=invoke))  # 토론 기준일로 실행(#128). 데이터는 레지스트리로 조회
     if "error_code" in result:  # 계약 SimulationFailure
         logger.info("시뮬레이션 실패: %s %s %s", job["job_id"], result["error_code"], result.get("message"))

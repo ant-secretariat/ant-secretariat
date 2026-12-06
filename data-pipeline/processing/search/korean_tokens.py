@@ -8,7 +8,7 @@
 
 from __future__ import annotations
 
-from functools import lru_cache
+import threading
 
 KEEP_TAGS = {"NNG", "NNP", "SL", "SN", "SH", "XR"}
 MIN_NUMBER_CHARS = 2
@@ -16,11 +16,27 @@ MIN_NUMBER_CHARS = 2
 MAX_COMPOUND = 3
 
 
-@lru_cache(maxsize=1)
-def _kiwi():
-    from kiwipiepy import Kiwi
+# Kiwi는 만드는 데 약 7초, 메모리 약 500MB가 든다. 프로세스에 하나만 만들고 모든 스레드가 같이 쓴다(동시 사용 안전).
+# lru_cache는 여러 스레드가 처음 동시에 부르면 스레드마다 따로 만들어서(근거 묶음 6개 동시 조회에 Kiwi 6개, 약 37초·3GB)
+# 잠금 안에서 한 번만 만든다. 만들다 실패하면 저장하지 않고 다음 호출에서 다시 만든다
+_kiwi_instance = None
+_kiwi_lock = threading.Lock()
 
-    return Kiwi()
+
+def _kiwi():
+    global _kiwi_instance
+    if _kiwi_instance is None:
+        with _kiwi_lock:
+            if _kiwi_instance is None:
+                from kiwipiepy import Kiwi
+
+                _kiwi_instance = Kiwi()
+    return _kiwi_instance
+
+
+def warm_up() -> None:
+    """Kiwi를 미리 만든다. 오래 도는 프로세스(워커·API)가 시작할 때 부르면 첫 검색이 약 7초 기다리지 않는다."""
+    _kiwi()
 
 
 def terms(text: str) -> list[str]:

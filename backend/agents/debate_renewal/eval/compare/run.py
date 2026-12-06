@@ -1,0 +1,177 @@
+"""비교 모드 기준선 실행기 (#45, #188): 비교셋 쌍마다 비교 토론을 두 제시 순서로 돌려 판정 분포를 잰다.
+
+    cd backend
+    python -m agents.debate_renewal.eval.compare.run --out <폴더> [--cache <폴더>] [--ids p01,p02] [--one-order]
+
+- 지표: 축 판정 `tie` 비율, 종목 판정 `neutral` 비율, 제시 순서를 바꿨을 때 축 판정이 달라진 비율(#127 9번),
+  단일 전환 수, 지연·토큰, 1회 수정·뺀 주장.
+- 같은 근거: `--cache`를 주면 받은 근거 묶음을 (쌍, 종목, 아젠다, 질문)마다 저장하고 다음 실행에서 다시 쓴다.
+  프롬프트 전후 비교는 같은 캐시로 돌린다. 캐시와 출력에는 근거 본문이 들어 있어 git에 올리지 않는다.
+- 제시 순서: `presentation_order(trace_id)`가 정한다. 두 순서가 나오는 trace_id를 골라 같은 쌍을 두 번 돌린다.
+- 한 실행 실패는 failures.jsonl에 남기고 다음으로 간다. 이미 있는 (쌍, 순서)는 건너뛴다.
+- 데이터 함수는 기본 로더 안에서만 import한다.
+"""
+from __future__ import annotations
+
+import argparse
+import asyncio
+import hashlib
+import json
+import logging
+import statistics
+import sys
+import time
+from collections import Counter
+from pathlib import Path
+from typing import Any, Optional
+
+from agents.debate_renewal.compare_flow import presentation_order
+from agents.debate_renewal.schemas import CompanyMeta
+
+logger = logging.getLogger(__name__)
+PAIRS = Path(__file__).with_name("pairs.json")
+
+
+def order_trace_ids(pair_id: str, companies: list[CompanyMeta]) -> dict[str, str]:
+    """두 제시 순서(사용자 순서 그대로 'ab', 뒤집힘 'ba')가 나오는 trace_id를 하나씩 고른다."""
+    found: dict[str, str] = {}
+    for n in range(100):
+        trace_id = f"cmp-{pair_id}-{n}"
+        key = "ab" if presentation_order(companies, trace_id)[0].ticker == companies[0].ticker else "ba"
+        found.setdefault(key, trace_id)
+        if len(found) == 2:
+            return found
+    raise RuntimeError("두 제시 순서를 만드는 trace_id를 찾지 못함")
+
+
+def run_row(pair: dict, order: str, run, secs: float) -> dict:
+    r = run.result
+    row = {"pair": pair["id"], "order": order, "secs": round(secs, 1), "mode": r.meta.mode,
+           "calls": len(run.usage), "prompt_tokens": sum(u["prompt_tokens"] or 0 for u in run.usage),
+           "completion_tokens": sum(u["completion_tokens"] or 0 for u in run.usage),
+           "repaired": run.repaired, "removed": len(run.removed_claim_ids), "axes": {}, "stances": {}}
+    if r.comparison:
+        row["axes"] = {ax.agenda_id.value: ax.axis_verdict.stronger for ax in r.comparison.axes if ax.axis_verdict}
+        row["stances"] = {t: v.stance for t, v in r.judge.per_company_verdict.items()}
+    return row
+
+
+def summarize(rows: list[dict]) -> dict:
+    """실행 줄 → 지표. 순서 뒤집힘은 두 순서가 모두 있는 쌍의 같은 축끼리 비교한다."""
+    compare = [r for r in rows if r["mode"] == "compare"]
+    axes = [s for r in compare for s in r["axes"].values()]
+    stances = [s for r in compare for s in r["stances"].values()]
+    by_pair: dict[str, dict[str, dict]] = {}
+    for r in compare:
+        by_pair.setdefault(r["pair"], {})[r["order"]] = r["axes"]
+    flips = [ab[a] != ba[a] for runs in by_pair.values() if {"ab", "ba"} <= set(runs)
+             for ab, ba in [(runs["ab"], runs["ba"])] for a in ab if a in ba]
+    secs = [r["secs"] for r in rows]
+    tokens = [r["prompt_tokens"] + r["completion_tokens"] for r in rows]
+    rate = lambda hits, total: round(hits / total, 3) if total else None
+    return {
+        "runs": len(rows), "compare_runs": len(compare), "single_fallback": len(rows) - len(compare),
+        "axes": len(axes), "tie_rate": rate(axes.count("tie"), len(axes)),
+        "stance": dict(Counter(stances)), "neutral_rate": rate(stances.count("neutral"), len(stances)),
+        "order_pairs": len(flips), "order_flip_rate": rate(sum(flips), len(flips)),
+        "secs_p50": statistics.median(secs) if secs else None, "secs_max": max(secs) if secs else None,
+        "tokens_p50": statistics.median(tokens) if tokens else None,
+        "repaired": sum(r["repaired"] for r in rows), "removed_claims": sum(r["removed"] for r in rows),
+    }
+
+
+def _cached(fetch, cache: Optional[Path], pair_id: str):
+    if cache is None:
+        return fetch
+
+    async def call(company, agenda, query, as_of):
+        key = hashlib.sha1(f"{pair_id}|{company.ticker}|{agenda.value}|{query}|{as_of}".encode()).hexdigest()[:16]
+        path = cache / f"{pair_id}-{company.ticker}-{agenda.value}-{key}.json"
+        if path.exists():
+            return json.loads(path.read_text(encoding="utf-8"))
+        got = await fetch(company, agenda, query, as_of)
+        path.write_text(json.dumps(got, ensure_ascii=False, default=str), encoding="utf-8")
+        return got
+    return call
+
+
+async def run_pair(pair: dict, as_of: str, orders: list[str], out: Path, cache: Optional[Path], done: set) -> list[dict]:
+    import core.config  # noqa: F401  backend/.env
+    import crawling.config.settings  # noqa: F401  data-pipeline/.env
+    from agents.debate_renewal.contracts import DataTier
+    from agents.debate_renewal.precheck import company_context, data_status_provider, precheck
+    from agents.debate_renewal.service import run_debate
+    from orchestrator.debate import _data_tier
+    from processing.functions.extract_company_mentions import extract_company_mentions
+    from processing.functions.get_agent_context import get_agent_context
+    from processing.functions.resolve_company import resolve_company
+
+    resolved = {t: await asyncio.to_thread(resolve_company, t) for t in pair["tickers"]}
+    pre = precheck(pair["query"], [company_context(resolved[t]) for t in pair["tickers"]],
+                   data_status=data_status_provider(resolved), company_mentioned=True)
+    if pre.verdict == "reject" or pre.mode != "compare":
+        raise RuntimeError(f"precheck {pre.verdict} {pre.mode} {pre.reject_reason}")
+    companies = [CompanyMeta(ticker=t, company=resolved[t]["company"], sector=resolved[t].get("sector") or "",
+                             data_tier=DataTier(_data_tier(resolved[t]["data_status"]))) for t in pair["tickers"]]
+
+    async def fetch(company, agenda, query, d):
+        got = await asyncio.to_thread(get_agent_context, ticker=company.ticker, agent_type="debate", query=query or None,
+                                      intent=agenda.value, as_of=d, data_status=resolved[company.ticker]["data_status"])
+        if (got.get("documents") or {}).get("reason"):  # 근거 조건이 달라지므로 실패로 두고 다시 돌린다
+            raise RuntimeError(f"문서 검색 실패: {company.ticker} {agenda.value}")
+        return got
+
+    rows, traces = [], order_trace_ids(pair["id"], companies)
+    for order in orders:
+        if (pair["id"], order) in done:
+            continue
+        started = time.perf_counter()
+        run = await run_debate(query=pair["query"], companies=companies, precheck=pre,
+                               fetch_evidence=_cached(fetch, cache, pair["id"]), trace_id=traces[order],
+                               data_as_of=as_of, mentions=extract_company_mentions(pair["query"]))
+        row = run_row(pair, order, run, time.perf_counter() - started)
+        (out / f"{pair['id']}-{order}.json").write_text(run.result.model_dump_json(indent=1), encoding="utf-8")
+        rows.append(row)
+        print(f"{pair['id']} {order} {row['mode']} {row['secs']}s axes={row['axes']} stances={row['stances']}", flush=True)
+    return rows
+
+
+def main(argv: Optional[list[str]] = None) -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--out", required=True, type=Path)
+    ap.add_argument("--cache", type=Path)
+    ap.add_argument("--ids")
+    ap.add_argument("--one-order", action="store_true", help="사용자 순서(ab)만 돌림")
+    args = ap.parse_args(argv)
+    spec = json.loads(PAIRS.read_text(encoding="utf-8"))
+    pairs = [p for p in spec["pairs"] if not args.ids or p["id"] in args.ids.split(",")]
+    orders = ["ab"] if args.one_order else ["ab", "ba"]
+    args.out.mkdir(parents=True, exist_ok=True)
+    if args.cache:
+        args.cache.mkdir(parents=True, exist_ok=True)
+    rows_path = args.out / "rows.jsonl"
+    rows = [json.loads(x) for x in rows_path.read_text(encoding="utf-8").splitlines()] if rows_path.exists() else []
+    done = {(r["pair"], r["order"]) for r in rows}
+    failed = 0
+    for pair in pairs:
+        try:
+            new = asyncio.run(run_pair(pair, spec["as_of"], orders, args.out, args.cache, done))
+        except Exception as exc:  # 한 쌍 실패는 격리한다(AGENTS.md 8)
+            failed += 1
+            logger.warning("compare eval failed pair=%s err=%s", pair["id"], type(exc).__name__)
+            with (args.out / "failures.jsonl").open("a", encoding="utf-8") as f:
+                f.write(json.dumps({"pair": pair["id"], "error": type(exc).__name__, "detail": str(exc)[:300]},
+                                   ensure_ascii=False) + "\n")
+            continue
+        with rows_path.open("a", encoding="utf-8") as f:
+            for r in new:
+                f.write(json.dumps(r, ensure_ascii=False) + "\n")
+        rows += new
+    summary = {"version": spec["version"], **summarize(rows)}
+    (args.out / "summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=1), encoding="utf-8")
+    print(json.dumps(summary, ensure_ascii=False, indent=1))
+    return 1 if pairs and failed / len(pairs) > 0.2 else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

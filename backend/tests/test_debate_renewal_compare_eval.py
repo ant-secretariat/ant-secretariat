@@ -1,0 +1,48 @@
+"""비교 모드 기준선 실행기(eval/compare) 테스트. LLM·데이터 없이 순수 부분만."""
+from __future__ import annotations
+
+import json
+import re
+
+from agents.debate_renewal.compare_flow import presentation_order
+from agents.debate_renewal.contracts import AgendaId, DataTier
+from agents.debate_renewal.eval.compare.run import PAIRS, order_trace_ids, summarize
+from agents.debate_renewal.schemas import CompanyMeta
+
+SS = CompanyMeta(ticker="005930", company="삼성전자", sector="IT", data_tier=DataTier.REPORT)
+HX = CompanyMeta(ticker="000660", company="SK하이닉스", sector="IT", data_tier=DataTier.REPORT)
+
+
+def test_pairs_file_is_well_formed():
+    spec = json.loads(PAIRS.read_text(encoding="utf-8"))
+    ids = [p["id"] for p in spec["pairs"]]
+    assert spec["version"].startswith("cs-") and re.fullmatch(r"\d{4}-\d{2}-\d{2}", spec["as_of"])
+    assert len(ids) == len(set(ids))
+    for p in spec["pairs"]:
+        assert len(p["tickers"]) == 2 and p["tickers"][0] != p["tickers"][1]
+        assert all(re.fullmatch(r"\d{6}", t) for t in p["tickers"])
+        assert p["focus"] is None or p["focus"] in {a.value for a in AgendaId}
+
+
+def test_order_trace_ids_give_both_orders():
+    traces = order_trace_ids("p01", [SS, HX])
+    assert presentation_order([SS, HX], traces["ab"])[0].ticker == "005930"
+    assert presentation_order([SS, HX], traces["ba"])[0].ticker == "000660"
+
+
+def _row(pair, order, axes, stances, mode="compare"):
+    return {"pair": pair, "order": order, "mode": mode, "secs": 30.0, "prompt_tokens": 100, "completion_tokens": 10,
+            "repaired": False, "removed": 0, "axes": axes, "stances": stances}
+
+
+def test_summarize_counts_ties_neutral_and_order_flips():
+    rows = [
+        _row("p01", "ab", {"valuation": "tie", "risk": "005930"}, {"005930": "neutral", "000660": "bullish"}),
+        _row("p01", "ba", {"valuation": "tie", "risk": "000660"}, {"005930": "neutral", "000660": "neutral"}),
+        _row("p02", "ab", {}, {}, mode="single"),
+    ]
+    s = summarize(rows)
+    assert s["runs"] == 3 and s["compare_runs"] == 2 and s["single_fallback"] == 1
+    assert s["axes"] == 4 and s["tie_rate"] == 0.5
+    assert s["neutral_rate"] == 0.75
+    assert s["order_pairs"] == 2 and s["order_flip_rate"] == 0.5  # risk만 순서에 따라 달라짐

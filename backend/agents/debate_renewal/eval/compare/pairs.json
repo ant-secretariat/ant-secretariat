@@ -1,0 +1,19 @@
+{
+  "version": "cs-0.1.0",
+  "note": "비교 모드 비교셋 초안(#45, #188). 같은 섹터(KRX 업종 소분류가 같거나 사업이 겹치는) T1 종목 쌍 12개. 질의는 유민 쪽에서 작성했고 수집 원본이 아니다. focus는 질의가 겨냥한 아젠다(없으면 null, precheck가 기본 축을 고름). as_of를 고정해 그날까지 게시된 근거만 쓰고, 실행기 --cache로 받은 근거 묶음을 다시 써서 프롬프트 전후를 같은 근거로 비교한다.",
+  "as_of": "2026-12-05",
+  "pairs": [
+    {"id": "p01", "tickers": ["005930", "000660"], "focus": "valuation", "query": "삼성전자랑 SK하이닉스 실적 비교해줘"},
+    {"id": "p02", "tickers": ["105560", "055550"], "focus": "shareholder_return", "query": "KB금융이랑 신한지주 주주환원 비교해줘"},
+    {"id": "p03", "tickers": ["005380", "000270"], "focus": "growth", "query": "현대차랑 기아 성장성 비교해줘"},
+    {"id": "p04", "tickers": ["035420", "035720"], "focus": "risk", "query": "네이버랑 카카오 리스크 비교해줘"},
+    {"id": "p05", "tickers": ["373220", "006400"], "focus": "valuation", "query": "LG에너지솔루션이랑 삼성SDI 밸류에이션 비교해줘"},
+    {"id": "p06", "tickers": ["207940", "068270"], "focus": null, "query": "삼성바이오로직스랑 셀트리온 비교해줘"},
+    {"id": "p07", "tickers": ["017670", "030200"], "focus": "shareholder_return", "query": "SK텔레콤이랑 KT 배당 비교해줘"},
+    {"id": "p08", "tickers": ["042660", "010140"], "focus": "growth", "query": "한화오션이랑 삼성중공업 수주 상황 비교해줘"},
+    {"id": "p09", "tickers": ["086790", "316140"], "focus": "valuation", "query": "하나금융지주랑 우리금융지주 실적 비교해줘"},
+    {"id": "p10", "tickers": ["000810", "005830"], "focus": null, "query": "삼성화재랑 DB손해보험 비교해줘"},
+    {"id": "p11", "tickers": ["009540", "329180"], "focus": "macro", "query": "HD한국조선해양이랑 HD현대중공업 업황 비교해줘"},
+    {"id": "p12", "tickers": ["051910", "373220"], "focus": "risk", "query": "LG화학이랑 LG에너지솔루션 리스크 비교해줘"}
+  ]
+}

@@ -200,6 +200,20 @@ async def test_persistent_failure_is_retried_once_then_claim_removed():
     assert [i.code for i in run.l1.issues] == ["bad_bull_claim_ref"]
 
 
+async def test_repair_call_failure_keeps_previous_output_and_drops_claim():
+    class FailOnFix(FakeLLM):
+        async def _create(self, **kw):
+            if kw["response_format"]["json_schema"]["name"] == "BullOutput" and "직전 출력에" in kw["messages"][-1]["content"]:
+                self.calls.append("BullOutput")
+                raise RuntimeError("fix down")
+            return await super()._create(**kw)
+
+    run, llm = await _run([A.VALUATION], llm=FailOnFix([A.VALUATION], bull_text="지금 매수하세요"))
+    # 수정 호출이 실패해도 job은 끝까지: 이전 Bull을 두고 Judge를 다시 부른 뒤, 실패한 Claim을 뺀다(#181 리뷰)
+    assert llm.calls == ["BullOutput", "BearOutput", "JudgeSingleOutput", "BullOutput", "JudgeSingleOutput"]
+    assert run.repaired and run.removed_claim_ids == ["valuation-B1"]
+
+
 async def test_gap_loop_adds_gap_fill_evidence_and_fix_keeps_claim():
     queries = []
 

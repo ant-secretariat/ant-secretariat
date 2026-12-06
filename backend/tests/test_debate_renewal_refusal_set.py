@@ -5,7 +5,7 @@ import pytest
 
 from agents.debate_renewal.eval.refusal import DEFAULT_PATH, evaluate, load_cases, split_of
 
-# rs-0.3.1 기준선 (사전 kw-0.3.1). 사전을 고쳐 수치가 좋아지면 이 값도 같은 PR에서 낮춘다.
+# rs-0.3.1 기준선 (사전 kw-0.3.1, kw-0.3.2에서도 같음). 사전을 고쳐 수치가 좋아지면 이 값도 같은 PR에서 낮춘다.
 # kw-0.3.1(리뷰 반영)에서 dev는 flow 2문항을 정상 질의로 옮겨 분모만 바뀌었다(1/20 → 1/18).
 # holdout·holdout2는 kw-0.3.0과 같은 2/10이다 (hr-08 "이 노래 어때"는 약한 신호 규칙으로 계속 거절).
 # 직전(kw-0.2.0)은 dev 5%/0%, holdout 40%/8.3%, holdout2 100%/0%였다.

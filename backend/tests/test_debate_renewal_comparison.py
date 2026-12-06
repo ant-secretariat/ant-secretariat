@@ -55,6 +55,24 @@ def test_query_for_removes_longer_mention_first():
     assert query_for("카카오뱅크랑 카카오 비교", "323410", mentions) == "카카오뱅크랑 비교"  # 자기 표기는 지키기
 
 
+def test_query_for_uses_alias_list_for_other_spellings():
+    mentions = [{"mention": "하이닉스", "ticker": "000660"}]   # 같은 종목은 처음 표기만 온다
+    aliases = {"005930": ["005930", "삼성전자", "삼전"], "000660": ["SKhynix", "SK하이닉스", "Hynix", "하이닉스"]}
+    q = "하이닉스랑 삼성전자 비교. SK하이닉스 HBM은?"
+    assert query_for(q, "005930", mentions, aliases) == "랑 삼성전자 비교. HBM은?"
+    assert query_for(q, "000660", mentions, aliases) == "하이닉스랑 비교. SK하이닉스 HBM은?"
+
+
+def test_query_for_ignores_case_and_spaces():
+    aliases = {"005930": ["삼성전자"], "000660": ["SK하이닉스", "Hynix"]}
+    assert query_for("SK 하이닉스랑 삼성 전자, hynix 실적", "005930", [], aliases) == "랑 삼성 전자, 실적"
+
+
+def test_query_for_own_longer_name_wins_with_aliases():
+    aliases = {"323410": ["카카오뱅크"], "035720": ["카카오"]}
+    assert query_for("카카오뱅크랑 카카오 비교", "323410", [], aliases) == "카카오뱅크랑 비교"
+
+
 def _fin_block(fs_div, period):
     return {"financials": {"records": [{"period": period, "fs_div": fs_div}]}}
 

@@ -12,6 +12,7 @@
   1회 수정 때는 다시 만든 노드의 이벤트가 한 번 더 온다(같은 claim_id면 카드 교체). 최종 내용은 결과가 기준이다.
 - 아젠다 하나가 실패하면 TaskGroup이 나머지 호출을 취소하고 토론 전체가 실패한다(MVP, #76 리뷰).
 - 검증: L1 → 근거 부족 루프(gap_fill 추가 검색) → 문제 노드만 1회 재생성 → 그래도 실패한 Claim은 빼고 partial.
+  1회 재생성 호출이 실패하면 그 노드는 이전 출력을 두고 진행한다(job 실패 아님, #181 리뷰).
   보완 검색이 실패하면 그 검색만 건너뛰고 1회 수정으로 넘어간다(job 실패 아님, #153 리뷰). 첫 근거 조회 실패는 job 실패.
 - `fetch_evidence`는 데이터 묶음(get_agent_context 결과)이나 문서 results[] 목록을 돌려준다. 묶음의 지표·블록은
   근거 행이 되고, 값이 있는 지표는 [지표 자리표시자]로 넘겨 출력의 `{{metric_id}}`를 display로 바꾼다(structured.py).
@@ -195,7 +196,12 @@ async def run_single(*, query: str, company: CompanyMeta, precheck: PrecheckResu
         bear = await bear_of(a, bull, feedback(bear_fix.get(i, [])) if i in bear_fix else None)
         raw[a] = (bull, bear)
 
-    await _all([redo(i) for i in sorted(set(bull_fix) | set(bear_fix))])
+    # 수정 호출이 실패해도 job을 실패시키지 않고 이전 출력을 둔다. 그 Claim은 마지막 단계에서 빠진다(#181 리뷰: 비교 모드와 같은 규칙)
+    targets = sorted(set(bull_fix) | set(bear_fix))
+    for i, err in zip(targets, await asyncio.gather(*(redo(i) for i in targets), return_exceptions=True)):
+        if isinstance(err, BaseException):
+            logger.warning("debate repair failed trace_id=%s agenda=%s error=%s", trace_id, agendas[i].value,
+                           type(err).__name__)
     result = await judge_and_build(feedback(judge_fix) if judge_fix else None)
     report = check_l1(result)
 

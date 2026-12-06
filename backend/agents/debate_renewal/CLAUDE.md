@@ -5,7 +5,7 @@
 ## 가장 중요한 규칙
 
 1. **기존 `backend/agents/debate/`는 재활용도 수정도 하지 않는다.** 1차 프로토타입이고 오케스트레이터가 아직 호출하므로 당분간 그대로 병행한다. 교체는 새 버전 완성·연동 후 별도 PR로 한다.
-2. **기준 문서는 `docs/debate-renewal/debate-agent-rebuild-spec-v3.0.md`** (토론 에이전트 리빌드 기획서 v3.0, 2026-11-22 HTML에서 옮김 · PR #20). 구현이 기획서와 다르면 코드를 맞추거나, 기획서를 바꿔야 하는 이유를 유민에게 먼저 묻는다. 온톨로지는 `docs/debate-renewal/ontology-spec-v1.3.html` (이번 범위에서는 인터페이스 참조용).
+2. **기준 문서는 `docs/debate-renewal/debate-agent-rebuild-spec-v3.0.md`** (토론 에이전트 리빌드 기획서 v3.0, 2026-11-22 HTML에서 옮김 · PR #20). 구현이 기획서와 다르면 코드를 맞추거나, 기획서를 바꿔야 하는 이유를 유민에게 먼저 묻는다. 온톨로지는 `docs/debate-renewal/ontology-spec-v1.3.md` (이번 범위에서는 인터페이스 참조용).
 3. 내 담당이 아닌 부분은 만들지 않고 인터페이스(Protocol·스텁)만 둔다.
 
 | 소유 | 항목 |

@@ -100,6 +100,7 @@
 | `resolve_company(company_input)` | 종목 특정. 확정이면 종목코드·이름·업종·시총·티어·우선주·`data_status`, 애매하면 후보 목록 | ✅ |
 | `search_companies(query, limit=10)` | 종목 후보 검색(완전일치 → 별칭 → 접두어 → 초성, 같으면 시총순) | ✅ |
 | `extract_company_mentions(text)` | 문장 속 종목 찾기 | ✅ 조회 실패를 빈 목록과 구분하는 일은 #88 리뷰 중 |
+| `get_company_aliases(ticker)` | 종목 하나를 가리키는 표기(정식명·별칭·종목코드, 긴 것부터). 비교 모드에서 질문 속 상대 종목 표기 지우기용(#127 7번). 도구 레지스트리에는 등록하지 않고 바로 import | 🟡 리뷰 중 |
 | `search_documents(query, ticker, …, as_of, mode)` | 리포트·뉴스·공시 조각 검색(기본 하이브리드). 결과에 `chunk_id`, `doc_id`, 제목, 출처, 증권사, `broker_key`, 날짜, 본문. `keyword_query`를 주면 키워드 검색에만 씀(#106) | ✅ 종목 필터 GIN 색인(#111)·`chunk_type` 인자(#112)는 리뷰 중 |
 | `get_chunks_by_ids(chunk_ids)` | 청크 ID로 본문 꺼내기(입력 순서대로, 없는 ID는 `missing`) | ✅ |
 | `get_report_metadata`, `get_report_chunks` | 리포트 목록, 리포트 조각 전체 | ✅ |

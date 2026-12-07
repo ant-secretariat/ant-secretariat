@@ -184,7 +184,7 @@ def test_three_companies_raise():
 
 
 def test_result_carries_dictionary_version():
-    assert run("").dictionary_version == "kw-0.3.1+ds-0.3.0"
+    assert run("").dictionary_version == "kw-0.3.2+ds-0.3.0"
 
 
 def test_flow_net_buy_is_not_investment_advice():
@@ -317,3 +317,14 @@ def test_ui_selected_company_with_nameless_question_passes_when_flagged():
     assert run("전망 어때", company_mentioned=True).verdict == "full"
     assert run("점심 메뉴 알려줘", company_mentioned=True).reject_reason == ReasonCode.OUT_OF_SCOPE_TOPIC
 
+
+
+def test_bare_compare_with_named_companies_uses_default_axes():
+    # "A랑 B 비교해줘"처럼 주제 없는 비교도 종목명이 있으면 기본 축으로 받는다 (비교셋 p06·p10, #188)
+    r = run("삼성전자랑 SK하이닉스 비교해줘", companies=(SAMSUNG, HYNIX), company_mentioned=True)
+    assert r.verdict == "full" and r.mode == "compare"
+    assert r.allowed_agendas == [A.VALUATION, A.MACRO, A.RISK]
+
+
+def test_compare_word_without_company_name_is_rejected():
+    assert run("휴대폰 요금제 비교해줘", company_mentioned=False).reject_reason == ReasonCode.OUT_OF_SCOPE_TOPIC

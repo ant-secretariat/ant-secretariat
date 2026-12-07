@@ -10,7 +10,7 @@
 | `precheck()` 관문2·3 엔진 + 테스트 24개 | 완료 |
 | precheck 어댑터(관문1 `resolve_company` 결과 → `CompanyContext`·`data_status`) | 완료 (테스트 14개) |
 | Pydantic 스키마 (Bull·Bear·Judge·DebateResult, 단일·비교) | 완료 (테스트 10개) |
-| 거절셋 v0.3 (dev 47·holdout 22·holdout2 22) + 측정기 + 키워드 사전 kw-0.3.1 | 완료 — `python -m agents.debate_renewal.eval.refusal` |
+| 거절셋 v0.3 (dev 47·holdout 22·holdout2 22) + 측정기 + 키워드 사전 kw-0.3.2 | 완료 — `python -m agents.debate_renewal.eval.refusal` |
 | 검증 레이어 L1 (결정적 검사) | 완료 (테스트 10개) |
 | 기준선 비교 실험 루브릭(6항목)·문항(48개)·블라인드 채점 집계(승률 포함) | 완료 (테스트 13개) |
 | 기준선 출력 생성기 (`eval/baseline/run.py`: 같은 근거로 토론·단일 LLM 출력, 블라인드 텍스트, 채점 pack) | 완료 (테스트 7개) — `python -m agents.debate_renewal.eval.baseline.run --out <git 밖 폴더>` |

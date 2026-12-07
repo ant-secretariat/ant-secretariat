@@ -66,7 +66,7 @@
 | # | 항목 | 상태 |
 | --- | --- | --- |
 | 1 | `precheck()` + 키워드 사전 + `intent_data_sources.json` 로더 | 완료 (24 tests). PR 2개로 나눠 병합: 계약·설정 로더 → 엔진·테스트. 관문1 결과 → precheck 입력 어댑터는 #72(ds-0.3.0: 매크로 아젠다는 종목 데이터 필요) |
-| 2 | 거절셋 수집 (`ReasonCode` 라벨) | v0.3 완료 (dev 47 + holdout 22 + holdout2 22문항, 측정기 `eval/refusal.py`). 사전 kw-0.3.1(holdout2 오답변율 20%). 남은 실패는 규칙으로 한계 — 경량 모델 승격 여부는 확정 필요 |
+| 2 | 거절셋 수집 (`ReasonCode` 라벨) | v0.3 완료 (dev 47 + holdout 22 + holdout2 22문항, 측정기 `eval/refusal.py`). 사전 kw-0.3.2(holdout2 오답변율 20%, 0.3.2는 비교 질의용 "비교" 추가로 수치 같음). 남은 실패는 규칙으로 한계 — 경량 모델 승격 여부는 확정 필요 |
 | 3 | Pydantic 스키마: Evidence·Claim·DebateResult(단일→비교), Bull·Bear·Judge 출력 | 완료 (`schemas.py`, 10 tests) |
 | 3b | Bull·Bear·Judge 프롬프트 v3 (D6 `agreed_points`, Bear의 Bull Claim 인용) | #51 (pv-3.0.0, 승인됨). 기준선 비교표가 나오면 머지 |
 | 3c | Solar 호출 클라이언트 (strict json_schema + Pydantic, 형식 오류 1회 재요청) | #74 (모델 `solar-pro-4` 임시값) |

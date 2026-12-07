@@ -22,6 +22,9 @@ def test_pairs_file_is_well_formed():
         assert len(p["tickers"]) == 2 and p["tickers"][0] != p["tickers"][1]
         assert all(re.fullmatch(r"\d{6}", t) for t in p["tickers"])
         assert p["focus"] is None or p["focus"] in {a.value for a in AgendaId}
+        assert p.get("relation") in (None, "affiliate", "parent_subsidiary")
+        assert set(p.get("expected") or {}) <= {a.value for a in AgendaId}
+        assert set((p.get("expected") or {}).values()) <= set(p["tickers"]) | {"tie"}
 
 
 def test_order_trace_ids_give_both_orders():
@@ -67,3 +70,16 @@ def test_summarize_counts_tie_reasons_citing_both_companies():
             dict(_row("p02", "ab", {"valuation": "tie"}, {}), cited={"valuation": []})]
     s = summarize(rows)
     assert s["both_cited_rate"] == round(1 / 3, 3) and s["tie_both_cited_rate"] == 0.5
+
+
+def test_summarize_uses_focus_expected_and_relation_notes():
+    pairs = {"p01": {"focus": "risk", "expected": {"risk": "005930"}},
+             "p02": {"focus": "growth", "relation": "affiliate"}}
+    rows = [dict(_row("p01", "ab", {"valuation": "tie", "risk": "005930"}, {}), selected=["valuation", "risk"],
+                 cited={"valuation": ["000660", "005930"], "risk": ["005930"]}),
+            dict(_row("p02", "ab", {"valuation": "tie"}, {}), selected=["valuation"], cited={"valuation": []})]
+    s = summarize(rows, pairs)
+    assert s["focus_selected_rate"] == 0.5  # p02는 growth가 뽑히지 않음
+    assert s["focus_axes"] == 1 and s["focus_tie_rate"] == 0.0 and s["focus_both_cited_rate"] == 0.0
+    assert s["expected_axes"] == 1 and s["expected_match_rate"] == 1.0
+    assert s["by_relation"]["competitor"]["axes"] == 2 and s["by_relation"]["affiliate"]["tie_rate"] == 1.0

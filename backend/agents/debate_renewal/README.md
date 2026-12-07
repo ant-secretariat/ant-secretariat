@@ -17,7 +17,7 @@
 | Bull·Bear·Judge 프롬프트 v3 (`prompts/`, 메시지 조립·strict 출력 스키마) | 완료 (테스트 13개) — LLM 호출은 run_debate 연동 때 |
 | Solar 호출 클라이언트 (`llm.py`, strict json_schema + Pydantic 검증, 형식 오류 1회 재요청) | 완료 (테스트 11개) |
 | 단일 모드 `run_debate` (`service.py`: 근거 → 아젠다별 Bull→Bear 병렬 → Judge → DebateResult → L1, 이벤트 emit 주입) | 완료 (테스트 11개, 실데이터 2종목 확인) |
-| 비교 모드 보조 규칙 (`comparison.py`: 근거 기준일·격차 경고 30일·대칭 검색 질문·재무 기준 불일치, #127 5–8번) | 완료 (테스트 7개). 비교 모드 PR 2에서 흐름에 연결 |
+| 비교 모드 보조 규칙 (`comparison.py`: 근거 기준일·격차 경고 30일·대칭 검색 질문·재무 기준 불일치, #127 5–8번) | 완료 (테스트 10개). 비교 모드 PR 2에서 흐름에 연결. 대칭 검색은 별칭 목록(#185)도 써서 다른 표기·띄어쓰기·대소문자까지 지움 |
 | 비교 모드 실행 PR 1 (`compare_flow.py`: `companies` 인자, 대칭 검색·`comparable`, 종목·축별 Bull→Bear 병렬, 비교 Judge 순서 `random.Random(trace_id)`, claim_id `{종목코드}-{아젠다}-B1`, `{{종목코드.metric_id}}`, 이벤트 `ticker`, #127 1·9–11번) | 완료 (테스트 11개) |
 | 비교 모드 PR 2 (종목 단위 실패 격리, 한 종목 실패·한쪽만 근거 → 단일 전환과 `selection_reason` 고지, `as_of_dates`·격차 경고·재무 기준 한 줄, #127 2–8번) | 완료 (테스트 7개 추가) |
 | 비교 모드 PR 3 (근거 부족 루프·1회 수정, 수정 호출 실패는 이전 출력 유지) | 완료 (테스트 3개 추가) |

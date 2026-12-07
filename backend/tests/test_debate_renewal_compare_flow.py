@@ -21,6 +21,13 @@ HX = CompanyMeta(ticker="000660", company="SK하이닉스", sector="IT", data_ti
 MENTIONS = {"mentions": [{"mention": "삼성전자", "ticker": "005930"}, {"mention": "하이닉스", "ticker": "000660"}]}
 
 
+@pytest.fixture(autouse=True)
+def _no_alias_lookup(monkeypatch):
+    """표기 목록(#185)은 DB를 읽는다. 테스트는 질문 속 언급(MENTIONS)만으로 지운다."""
+    from agents.debate_renewal import compare_flow
+    monkeypatch.setattr(compare_flow, "company_aliases", lambda tickers: {})
+
+
 def _doc(chunk):
     return {"chunk_id": chunk, "document_type": "report", "title": f"문서 {chunk}", "source": "교보증권",
             "date": "2026-10-29", "content": "본문"}
@@ -288,3 +295,17 @@ async def test_fetch_concurrency_is_limited():
     await run_debate(query="q", companies=[SS, HX], precheck=_pre([A.VALUATION, A.RISK, A.GROWTH]), fetch_evidence=fetch,
                      trace_id="t", data_as_of=None, llm_client=FakeLLM([A.VALUATION, A.RISK, A.GROWTH]))
     assert state["max"] == compare_flow.FETCH_CONCURRENCY
+
+
+async def test_alias_list_removes_other_spelling_of_the_other_company(monkeypatch):
+    from agents.debate_renewal import compare_flow
+    monkeypatch.setattr(compare_flow, "company_aliases",
+                        lambda tickers: {"005930": ["삼성전자"], "000660": ["SK하이닉스", "하이닉스"]})
+    seen = []
+    async def fetch(company, agenda, query, as_of):
+        seen.append((company.ticker, query))
+        return [_doc(f"{company.ticker}-{agenda.value}")]
+    await run_debate(query="삼성전자랑 하이닉스 비교. SK하이닉스 HBM은?", companies=[SS, HX], precheck=_pre([A.VALUATION]),
+                     fetch_evidence=fetch, trace_id="t", data_as_of=None, llm_client=FakeLLM([A.VALUATION]),
+                     mentions=MENTIONS)
+    assert dict(seen)["005930"] == "삼성전자랑 비교. HBM은?"

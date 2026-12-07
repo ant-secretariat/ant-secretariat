@@ -80,6 +80,21 @@ class NoComparableAxisError(RuntimeError):
     근거 조회 실패와 구분하려고 따로 둔다(#127 4번, 드문 경우라 로그로 먼저 본다, #180 리뷰)."""
 
 
+def company_aliases(tickers: list[str]) -> dict[str, list[str]]:
+    """두 종목의 표기 목록(#185, 데이터 쪽 함수를 바로 import). 못 읽은 종목은 빼고 질문 속 언급(mentions)만으로 지운다."""
+    from processing.functions.get_company_aliases import get_company_aliases
+
+    out = {}
+    for t in tickers:
+        got = get_company_aliases(t)
+        if got.get("error") or got.get("reason"):
+            logger.warning("debate compare aliases unavailable ticker=%s error=%s reason=%s", t, got.get("error"),
+                           got.get("reason"))
+            continue
+        out[t] = list(got.get("aliases") or [])
+    return out
+
+
 def presentation_order(companies: list[CompanyMeta], trace_id: str) -> list[CompanyMeta]:
     order = list(companies)
     random.Random(trace_id).shuffle(order)
@@ -116,7 +131,8 @@ async def run_compare(*, query: str, companies: list[CompanyMeta], precheck: Pre
     usage: list[dict] = []
     fetch_evidence = _limited(fetch_evidence, FETCH_CONCURRENCY)
 
-    queries = {c.ticker: query_for(query, c.ticker, mentions or []) for c in companies}
+    names = await asyncio.to_thread(company_aliases, [c.ticker for c in companies])
+    queries = {c.ticker: query_for(query, c.ticker, mentions or [], names) for c in companies}
 
     async def single(kept: CompanyMeta, dropped: CompanyMeta, failed: bool, bundles: dict):
         """성공한 종목의 단일 분석으로 바꾼다. 이미 받은 근거는 다시 조회하지 않는다."""

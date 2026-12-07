@@ -4,7 +4,7 @@
 
 - `evidence_as_of`: 한 종목·한 축의 근거 기준일(`Comparison.as_of_dates` 값). #127 5번
 - `as_of_gap_warning`: 두 종목 기준일 차이가 임계값(30일)을 넘는지. #127 6번
-- `query_for`: 대칭 검색에 넣을 질문(상대 종목 표기를 지움). #127 7번
+- `query_for`: 대칭 검색에 넣을 질문(상대 종목 표기를 지움, 별칭 목록 #185 포함). #127 7번
 - `financial_basis_differs` / `BASIS_MISMATCH_NOTE`: 두 종목 재무 기준(연결·별도, 기준 분기)이 다른지와 Judge 입력 한 줄. #127 8번
 """
 from __future__ import annotations
@@ -52,29 +52,53 @@ def as_of_gap_warning(as_of_dates: Mapping[str, Optional[str]], threshold_days: 
     return abs((a - b).days) > threshold_days
 
 
-def query_for(query: str, own_ticker: str, mentions: Union[Mapping[str, Any], Sequence[Mapping[str, Any]]]) -> str:
+def query_for(query: str, own_ticker: str, mentions: Union[Mapping[str, Any], Sequence[Mapping[str, Any]]],
+              aliases: Optional[Mapping[str, Sequence[str]]] = None) -> str:
     """대칭 검색 질문: 상대 종목 표기를 질문에서 모두 지운다. 자기 종목 이름은 남긴다(#127 7번).
 
-    `mentions`는 `extract_company_mentions(query)` 결과(`{"mentions": [...]}`) 또는 그 목록. 같은 종목은 처음 표기만 오므로 그 문자열을 질문 전체에서 지운다.
-    다른 표기로 또 나오는 경우("하이닉스… SK하이닉스")는 데이터 쪽 별칭 목록 함수가 생기면 그걸로 바꾼다.
-    종목을 하나로 못 정한 표기(그룹 별칭 등, ticker 없음)는 남긴다.
-    자기 종목 표기 안에 상대 표기가 들어 있으면(자기 카카오뱅크, 상대 카카오) 자기 표기는 지우지 않는다.
+    - `mentions`: `extract_company_mentions(query)` 결과(`{"mentions": [...]}`) 또는 그 목록. 종목을 못 정한 표기(ticker 없음)는 남긴다.
+    - `aliases`: 종목코드 → 표기 목록(`get_company_aliases`, #185). 질문에 다른 표기로 또 나와도("하이닉스… SK하이닉스") 지운다.
+    - 대소문자·띄어쓰기는 무시하고 맞춘다("SK 하이닉스", "hynix").
+    - 위치마다 두 종목 표기를 합친 목록에서 가장 긴 것을 고른다. 자기 표기 안에 상대 표기가 들어 있으면(자기 카카오뱅크,
+      상대 카카오) 자기 표기가 먼저 맞아 지워지지 않는다.
     """
     if isinstance(mentions, Mapping):
         mentions = mentions.get("mentions") or []
-    named = {m["mention"]: m["ticker"] != own_ticker for m in mentions if m.get("mention") and m.get("ticker")}
+    named = {_norm(m["mention"]): m["ticker"] != own_ticker for m in mentions if m.get("mention") and m.get("ticker")}
+    for ticker, names in (aliases or {}).items():
+        for name in names:
+            if _norm(name):
+                named.setdefault(_norm(name), ticker != own_ticker)
     ordered = sorted(named, key=len, reverse=True)
     out, i = [], 0
-    while i < len(query):  # 위치마다 가장 긴 표기를 고른다(extract_company_mentions와 같은 규칙)
-        hit = next((t for t in ordered if query.startswith(t, i)), None)
+    while i < len(query):
+        hit = next(((t, end) for t in ordered if (end := _match_at(query, i, t)) is not None), None)
         if hit is None:
             out.append(query[i])
             i += 1
             continue
-        out.append(" " if named[hit] else hit)  # 상대 표기는 지우고 자기 표기는 남긴다
-        i += len(hit)
-    query = "".join(out)
-    return re.sub(r"\s+", " ", query).strip()
+        term, end = hit
+        out.append(" " if named[term] else query[i:end])  # 상대 표기는 지우고 자기 표기는 남긴다
+        i = end
+    return re.sub(r"\s+", " ", "".join(out)).strip()
+
+
+def _norm(text: str) -> str:
+    return re.sub(r"\s+", "", text or "").lower()
+
+
+def _match_at(query: str, i: int, term: str) -> Optional[int]:
+    """query[i:]가 정규화한 표기 term으로 시작하면 끝 위치. 표기 글자 사이의 공백·대소문자는 무시한다."""
+    if query[i].isspace():
+        return None
+    j = i
+    for k, ch in enumerate(term):
+        while k and j < len(query) and query[j].isspace():
+            j += 1
+        if j >= len(query) or query[j].lower() != ch:
+            return None
+        j += 1
+    return j
 
 
 def financial_basis(bundle: Mapping[str, Any]) -> tuple[Optional[str], Optional[str]]:

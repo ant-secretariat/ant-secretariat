@@ -4,6 +4,10 @@
   - core_companies.csv 는 수경 파이프라인 companies.is_core 내보내기 (extract_t1.py 로 형식 검증)
   - 출력 폴더의 ontology_seed.json 하나만 덮어쓴다 (원본은 이 파일 하나. 읽기는 ontology_seed.py 로더)
 
+v0.13 변경 (기획서 v1.3 · #142 경쟁 관계)
+  - COMPETES_WITH 223개(T1끼리): competitor_review.csv 판정에서 accept 65 → active, reject 158 → rejected.
+    엣지에 overlap(높음·중간·낮음)·overlap_products·evidence_ids·product_similarity·reason_code·note
+
 v0.9 변경 (#56 종목 단위 값, 유민 제안 기준 — 이 PR 리뷰가 팀 합의)
   - 종목 → 매크로 SENSITIVE_TO 10개 추가(src_type COMPANY). 기준: 시장 효과 뺀 값의 95% 구간이 0 미포함,
     |값| ≥ 0.10, 경제적 가설이 있고 부호가 같음, 가설 엣지끼리 BH 보정 q < 0.05(수경 제안). weight 는 시장 효과를 뺀 값(market_adjusted True)
@@ -648,6 +652,30 @@ BELONGS = [edge("BELONGS_TO", c["ticker"], "COMPANY", c["sector_id"], "SECTOR", 
                 source="pipeline:companies.sector_l1(WICS)", method="pipeline", as_of=CORE_EXPORT)
            for c in COMPANIES]
 
+# ───────────────────────── COMPETES_WITH (v0.13, 기획서 v1.3 · #142) ─────────────────────────
+# 후보 표 competitor_review.csv(T1 223쌍)를 유민이 판정했다. 판정 규칙·근거 출처는 SOURCES.md 6절.
+# accept → active, reject → rejected(지우지 않고 사유를 남김). 판정 칸이 빈 쌍은 엣지를 만들지 않는다.
+# 종목코드가 작은 쪽 → 큰 쪽 한 방향으로 저장하고, 조회할 때 양쪽으로 본다.
+COMPETITOR_REVIEWED = "2026-12-09"
+COMPETITOR_REVIEW = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "competitor_review.csv")
+REASON_CODES = {"E1", "E2", "R1", "R2", "R3", "R4", "R5"}  # E = accept 근거 종류, R = reject 사유
+with open(COMPETITOR_REVIEW, encoding="utf-8-sig") as f:
+    _cw_rows = list(csv.DictReader(f))
+COMPETES = []
+for r in _cw_rows:
+    if not r["decision"]:
+        continue
+    code = r["note"].split()[0]
+    a, b = sorted((r["ticker_a"], r["ticker_b"]))
+    accept = r["decision"] == "accept"
+    COMPETES.append(edge(
+        "COMPETES_WITH", a, "COMPANY", b, "COMPANY", status="active" if accept else "rejected", reviewed=True,
+        source="human", method="review:competitor_review.csv", as_of=COMPETITOR_REVIEWED,
+        evidence_ids=[x.strip() for x in r["evidence_chunk_ids"].split(";") if x.strip()],
+        overlap=r["overlap"] or None,
+        overlap_products=[x.strip() for x in r["overlap_products"].split(";") if x.strip()],
+        product_similarity=float(r["product_similarity"]), reason_code=code, note=r["note"]))
+
 # ───────────────────────── 검증 ─────────────────────────
 sec_ids = {s["sector_id"] for s in SECTORS}; mac_ids = {m["indicator_id"] for m in MACROS}
 # ISSUE 근거: 사람이 고른 조각만 연결한다(#61, 자동 연결 안 함). 후보는 scripts/issue_evidence_candidates.py로 뽑아
@@ -696,8 +724,16 @@ assert len({(e["src"], e["dst"]) for e in SENSITIVE}) == len(SENSITIVE), "SENSIT
 nodes = dict(sectors=SECTORS, macros=MACROS, issues=ISSUES, companies_t1=COMPANIES)
 for e in COMPANY_SENSITIVE: assert e["src"] in TICKERS and e["dst"] in mac_ids and e["dst"] not in INACTIVE_MACROS, e
 assert len({(e["src"], e["dst"]) for e in COMPANY_SENSITIVE}) == len(COMPANY_SENSITIVE), "종목 SENSITIVE_TO 쌍 중복"
+for e in COMPETES:
+    assert e["src"] in TICKERS and e["dst"] in TICKERS and e["src"] < e["dst"], e
+    assert e["reason_code"] in REASON_CODES, e
+    if e["status"] == "active":  # accept: 근거 종류 E1·E2, 겹침 3단계, 근거 id가 반드시 있다
+        assert e["reason_code"] in ("E1", "E2") and e["overlap"] in ("높음", "중간", "낮음") and e["evidence_ids"], e
+    else:  # reject: 사유 R1–R5, 겹침 단계 없음
+        assert e["reason_code"].startswith("R") and e["overlap"] is None, e
+assert len({(e["src"], e["dst"]) for e in COMPETES}) == len(COMPETES), "COMPETES_WITH 쌍 중복"
 edges = dict(belongs_to=BELONGS, sensitive_to=SENSITIVE + COMPANY_SENSITIVE, impacts=IMPACTS,
-             benefits_hurts=IMPACT_EDGES, exposed_to=EXPOSED)
+             benefits_hurts=IMPACT_EDGES, exposed_to=EXPOSED, competes_with=COMPETES)
 # 노출 가능한 노드·엣지는 출처·방법·기준일이 반드시 있다 (헌법 원칙 IV)
 for k, v in edges.items():
     for e in v:
@@ -708,13 +744,13 @@ for k, v in nodes.items():
     for n in v:
         assert isinstance(n["reviewed"], bool) and n["status"] in ("active", "draft", "inactive"), n
 assert set(REJECTED) <= {(e["src"], e["dst"]) for e in SENSITIVE}, "REJECTED에 없는 엣지가 있다"
-meta = dict(version="seed-v0.12", generated=GENERATED, spec="온톨로지 기획서 v1.2",
+meta = dict(version="seed-v0.13", generated=GENERATED, spec="온톨로지 기획서 v1.3",
             exposure_rule='status == "active" and reviewed == True (ADR 0008). draft_fields 는 include_draft 일 때만',
             merged_sensitive_edges=MERGED, inactive_macros=sorted(INACTIVE_MACROS),
             t1_definition="KOSPI+KOSDAQ 통합 시가총액 상위 100 보통주(우선주 제외). 수경 파이프라인 companies.is_core, 2026-10-22 지정 후 고정",
             core_export=CORE_EXPORT, tier_assigned_on=TIER_ASSIGNED, sensitivities_latest_as_of=SENS_AS_OF,
-            dropped_issue_edges=DROPPED,
-            not_included=["COMPETES_WITH (COMPETITOR→COMPANY 통합 여부 미결)"])
+            dropped_issue_edges=DROPPED, competitor_reviewed_on=COMPETITOR_REVIEWED,
+            not_included=["COMPETES_WITH: T1 밖 종목·해외 경쟁사 (기획서 v1.3, 전 종목 확장 때)"])
 # 원본은 이 JSON 하나. 읽기·노출 판정은 손으로 쓴 ontology_seed.py 로더가 한다 (v0.6: nodes/·edges/·생성 .py 삭제)
 with open(f"{OUT}/ontology_seed.json", "w", encoding="utf-8", newline="\n") as f:
     json.dump(dict(meta=meta, nodes=nodes, edges=edges), f, ensure_ascii=False, indent=2)
@@ -728,6 +764,8 @@ print("sensitive_to status:", {k: sum(e["status"] == k for e in SENSITIVE) for k
       "| weight_status:", {k: sum(e["weight_status"] == k for e in SENSITIVE) for k in ("filled", "not_available")},
       "| sign_check:", {k: sum(e["sign_check"] == k for e in SENSITIVE) for k in ("match", "mismatch", "near_zero")})
 print("company sensitive_to:", len(COMPANY_SENSITIVE))
+print("competes_with:", {k: sum(e["status"] == k for e in COMPETES) for k in ("active", "rejected")},
+      "| reason:", {c: sum(e["reason_code"] == c for e in COMPETES) for c in sorted(REASON_CODES)})
 print("impacts status:", {k: sum(e["status"] == k for e in IMPACTS) for k in ("active", "draft", "inactive")})
 print("exposed edges:", {k: sum(e["status"] == "active" and e["reviewed"] for e in v) for k, v in edges.items()})
 print("macros inactive:", sorted(INACTIVE_MACROS))

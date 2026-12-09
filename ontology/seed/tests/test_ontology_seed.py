@@ -73,7 +73,7 @@ def test_unknown_ticker_returns_empty():
     assert o.company_context("999999") == {}
 
 
-@pytest.mark.parametrize("kind", ["belongs_to", "sensitive_to", "impacts", "benefits_hurts", "exposed_to"])
+@pytest.mark.parametrize("kind", ["belongs_to", "sensitive_to", "impacts", "benefits_hurts", "exposed_to", "competes_with"])
 def test_edges_use_contract_relation_fields(kind):
     for e in o.load()["edges"][kind]:
         assert {"relation", "src", "dst", "source", "method", "as_of", "valid_from", "valid_to", "evidence_ids", "reviewed"} <= set(e)
@@ -159,7 +159,7 @@ def test_company_edges_read_from_inputs_snapshot():
     rows = list(csv.DictReader((SEED / "sensitivity_inputs_2026-11-23.csv").open(encoding="utf-8")))
     assert {(r["group_id"], r["factor"]) for r in rows} == {(h[0], h[1]) for h in CO_HYPOTHESES}
     company = [e for e in o.load()["edges"]["sensitive_to"] if e["src_type"] == "COMPANY"]
-    assert len(company) == len(CO_HYPOTHESES) and meta["version"] == "seed-v0.12"
+    assert len(company) == len(CO_HYPOTHESES) and meta["version"] == "seed-v0.13"
     by = {(r["group_id"], r["factor"]): r for r in rows}
     for e in company:
         r = by[(e["src"], e["dst"])]
@@ -276,3 +276,22 @@ def test_competitor_holding_pairs_only_between_financial_holdings():
                  {**base, "ticker": "000003", "name": "다지주", "holding_type": "legal"}]
     rows = candidate_rows(companies, [[1, 0.9, 0.9], [0.9, 1, 0.9], [0.9, 0.9, 1]], {})
     assert [(r["ticker_a"], r["ticker_b"]) for r in rows] == [("000001", "000002")]
+
+
+def test_competes_with_follows_review_and_exposure_rule():
+    """v0.13: competitor_review.csv 판정 223쌍. accept만 노출, reject는 사유와 함께 남고 보이지 않는다."""
+    allw = o.load()["edges"]["competes_with"]
+    assert len(allw) == 223 and sum(e["status"] == "active" for e in allw) == 65
+    shown = o.edges("competes_with")
+    assert len(shown) == 65 and all(e["status"] == "active" and e["reviewed"] for e in shown)
+    assert all(e["status"] != "rejected" for e in o.edges("competes_with", include_draft=True))
+    for e in allw:
+        assert e["src"] < e["dst"] and e["src_type"] == e["dst_type"] == "COMPANY"  # 작은 코드 → 큰 코드 한 방향
+        if e["status"] == "active":
+            assert e["reason_code"] in ("E1", "E2") and e["overlap"] in ("높음", "중간", "낮음") and e["evidence_ids"]
+        else:
+            assert e["status"] == "rejected" and e["reason_code"] in ("R1", "R2", "R3", "R4", "R5") and e["overlap"] is None
+    pair = {(e["src"], e["dst"]): e for e in allw}
+    assert pair[("000660", "005930")]["overlap"] == "중간"          # SK하이닉스·삼성전자: 삼성전자 DS 39%
+    assert pair[("011070", "353200")]["reason_code"] == "R4"        # LG이노텍 패키지 7.9%
+    assert pair[("047810", "272210")]["reason_code"] == "R2"        # 한화시스템 → KAI 장비 공급

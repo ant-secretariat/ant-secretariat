@@ -14,7 +14,7 @@
 - 같은 기업집단(affiliate)은 표시만 한다. 계열사는 함께 나오는 일이 많지만 경쟁이 아닌 경우가 많다(현대차·기아처럼 경쟁도 있음).
 - 함께 나오는 조각: 한 종목의 조각 본문에 다른 종목 이름(또는 별칭)이 나오는 것. chunk_id만 적고 본문은 적지 않는다.
   경쟁 단어가 있는 조각을 앞에, 그다음 리포트 → 뉴스 → 공시, 최근 순으로 최대 CHUNK_IDS개.
-- 판정 칸(decision·overlap·overlap_products·evidence_chunk_ids·note)은 비워 두고, 유민이 채운다(#142 Q3).
+- 판정 칸(decision·overlap·overlap_products·evidence_chunk_ids·note·share_a_pct·share_b_pct)은 비워 두고, 유민이 채운다(#142 Q3).
 - 읽기만 한다. DB 주소·API 키는 환경변수(backend/.env, data-pipeline/.env)에서 읽고 출력하지 않는다.
 """
 from __future__ import annotations
@@ -50,7 +50,7 @@ GROUP_PREFIXES = {"삼성": ("삼성",), "SK": ("SK",), "LG": ("LG",), "HD현대
                   "CJ": ("CJ",), "GS": ("GS",), "LS": ("LS",), "롯데": ("롯데",), "한진": ("한진", "대한항공"),
                   "현대차": ("현대차", "기아", "현대모비스", "현대글로비스", "현대건설", "현대로템", "현대제철", "현대오토에버")}
 GROUP_EXACT = {"KT": "KT", "KT&G": "KT&G"}
-DECISION_COLUMNS = ["decision", "overlap", "overlap_products", "evidence_chunk_ids", "note"]
+DECISION_COLUMNS = ["decision", "overlap", "overlap_products", "evidence_chunk_ids", "note", "share_a_pct", "share_b_pct"]
 
 
 def _load_env() -> None:

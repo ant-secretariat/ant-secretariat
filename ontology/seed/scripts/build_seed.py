@@ -6,7 +6,7 @@
 
 v0.13 변경 (기획서 v1.3 · #142 경쟁 관계)
   - COMPETES_WITH 223개(T1끼리): competitor_review.csv 판정에서 accept 65 → active, reject 158 → rejected.
-    엣지에 overlap(높음·중간·낮음)·overlap_products·evidence_ids·product_similarity·reason_code·note
+    엣지에 overlap(높음·중간)·src_share_pct·dst_share_pct·overlap_products·evidence_ids·product_similarity·reason_code·note
 
 v0.9 변경 (#56 종목 단위 값, 유민 제안 기준 — 이 PR 리뷰가 팀 합의)
   - 종목 → 매크로 SENSITIVE_TO 10개 추가(src_type COMPANY). 기준: 시장 효과 뺀 값의 95% 구간이 0 미포함,
@@ -659,6 +659,10 @@ BELONGS = [edge("BELONGS_TO", c["ticker"], "COMPANY", c["sector_id"], "SECTOR", 
 COMPETITOR_REVIEWED = "2026-12-09"
 COMPETITOR_REVIEW = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "competitor_review.csv")
 REASON_CODES = {"E1", "E2", "R1", "R2", "R3", "R4", "R5"}  # E = accept 근거 종류, R = reject 사유
+# 겹침 기준(2026-12-09 확정, SOURCES.md 6절): 작은 쪽 비중 10% 미만은 R4(K-IFRS 1108 중요성 하한),
+# 50% 이상은 높음(T1 잔차 수익률 상관에서 찾은 유일한 경계, scripts/calibrate_overlap.py), 그 사이는 중간
+MATERIAL_PCT = 10
+OVERLAP_HIGH_PCT = 50
 with open(COMPETITOR_REVIEW, encoding="utf-8-sig") as f:
     _cw_rows = list(csv.DictReader(f))
 COMPETES = []
@@ -668,12 +672,15 @@ for r in _cw_rows:
     code = r["note"].split()[0]
     a, b = sorted((r["ticker_a"], r["ticker_b"]))
     accept = r["decision"] == "accept"
+    share = {r["ticker_a"]: r["share_a_pct"], r["ticker_b"]: r["share_b_pct"]}  # 2025 사업보고서 겹치는 부문 비중
+    src_pct, dst_pct = (float(share[t]) if share[t] else None for t in (a, b))
     COMPETES.append(edge(
         "COMPETES_WITH", a, "COMPANY", b, "COMPANY", status="active" if accept else "rejected", reviewed=True,
         source="human", method="review:competitor_review.csv", as_of=COMPETITOR_REVIEWED,
         evidence_ids=[x.strip() for x in r["evidence_chunk_ids"].split(";") if x.strip()],
         overlap=r["overlap"] or None,
         overlap_products=[x.strip() for x in r["overlap_products"].split(";") if x.strip()],
+        src_share_pct=src_pct, dst_share_pct=dst_pct,
         product_similarity=float(r["product_similarity"]), reason_code=code, note=r["note"]))
 
 # ───────────────────────── 검증 ─────────────────────────
@@ -727,10 +734,16 @@ assert len({(e["src"], e["dst"]) for e in COMPANY_SENSITIVE}) == len(COMPANY_SEN
 for e in COMPETES:
     assert e["src"] in TICKERS and e["dst"] in TICKERS and e["src"] < e["dst"], e
     assert e["reason_code"] in REASON_CODES, e
-    if e["status"] == "active":  # accept: 근거 종류 E1·E2, 겹침 3단계, 근거 id가 반드시 있다
-        assert e["reason_code"] in ("E1", "E2") and e["overlap"] in ("높음", "중간", "낮음") and e["evidence_ids"], e
+    known = [p for p in (e["src_share_pct"], e["dst_share_pct"]) if p is not None]
+    if e["status"] == "active":  # accept: 근거 종류 E1·E2, 겹침 2단계, 근거 id가 반드시 있다
+        assert e["reason_code"] in ("E1", "E2") and e["overlap"] in ("높음", "중간") and e["evidence_ids"], e
+        if len(known) == 2:  # 겹침 = 두 회사 중 작은 쪽 비중 (SOURCES.md 6절)
+            assert min(known) >= MATERIAL_PCT, e
+            assert e["overlap"] == ("높음" if min(known) >= OVERLAP_HIGH_PCT else "중간"), e
     else:  # reject: 사유 R1–R5, 겹침 단계 없음
         assert e["reason_code"].startswith("R") and e["overlap"] is None, e
+        if e["reason_code"] == "R4":
+            assert known and min(known) < MATERIAL_PCT, e
 assert len({(e["src"], e["dst"]) for e in COMPETES}) == len(COMPETES), "COMPETES_WITH 쌍 중복"
 edges = dict(belongs_to=BELONGS, sensitive_to=SENSITIVE + COMPANY_SENSITIVE, impacts=IMPACTS,
              benefits_hurts=IMPACT_EDGES, exposed_to=EXPOSED, competes_with=COMPETES)

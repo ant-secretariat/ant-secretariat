@@ -250,7 +250,24 @@ BENEFITS/HURTS 중 종목 대상 엣지를 뒤집고 `strength`를 숫자로 바
 | R4 | reject | 겹치는 사업이 한쪽 매출(금융지주는 부문별 당기순이익)의 10% 미만 | 15 |
 | R5 | reject | 근거 부족: 수집 문서와 두 회사 사업보고서에서 경쟁·비교 근거를 못 찾음. 경쟁이 아니라는 증거가 아니라 지금 근거로는 싣지 않는다는 뜻 | 8 |
 
-**겹침 3단계(`overlap`, accept만).** DART 2025 사업보고서 'II. 사업의 내용'의 부문별 매출 비중(금융지주는 부문별 당기순이익, 증권사·기업은행처럼 단일 사업은 KIND)으로 정한다. 높음 = 겹치는 부문이 두 회사 모두 50% 이상, 중간 = 두 회사 모두 20% 이상, 낮음 = 한쪽이 10–20%. 결과는 높음 48 · 중간 16 · 낮음 1. 근거 비중은 각 행 `note` 끝에 적었다. 부문 단위라 세부 제품 비중과 다를 수 있다(예: 삼성전자 DX는 TV·가전·스마트폰을 합친 값). 이 기준은 기획서에 없던 결정이라 #142에서 확인한다.
+**겹침 2단계(`overlap`, accept만, 2026-12-09 확정).** 겹치는 부문이 회사 매출에서 차지하는 비중을 DART 2025 사업보고서 'II. 사업의 내용'에서 읽는다(금융지주는 부문별 당기순이익, 증권사·기업은행처럼 단일 사업은 KIND). 두 회사 값은 `share_a_pct`·`share_b_pct` 칸에 적고, 엣지에는 방향대로 `src_share_pct`·`dst_share_pct`로 남긴다(큰 회사엔 곁가지, 작은 회사엔 본업인 경우가 있어서). 등급은 **두 회사 중 작은 쪽 비중**으로 매긴다.
+
+| 등급 | 기준 | 근거 |
+| --- | --- | --- |
+| 높음 | 작은 쪽 ≥ 50% | 주가 동조에서 찾은 유일한 경계(아래) |
+| 중간 | 10% ≤ 작은 쪽 < 50% | 중요성 하한부터 위 경계까지. 20%로 더 나눌 근거가 없음 |
+| reject R4 | 작은 쪽 < 10% | K-IFRS 1108(IFRS 8 문단 13·34, SFAS 131 문단 18·39) 별도 공시 하한 |
+
+결과는 높음 48 · 중간 17. 부문 단위라 세부 제품 비중과 다를 수 있다(예: 삼성전자 DX는 TV·가전·스마트폰을 합친 값).
+
+**경계를 정한 방법.** 숫자를 먼저 정하지 않고, 문헌의 판단 논리를 우리 데이터에 적용했다.
+- 중요성 하한 10%: 회계기준이 별도 공시를 요구하는 선이다. FASB도 이 값이 임의적이라고 썼지만(SFAS 131 문단 108), 국내 상장사 공시가 모두 이 선으로 나뉘어 객관적으로 적용할 수 있다. 아래 동조 분석에서는 10% 위아래 차이가 나오지 않았다(R4 쌍도 금융업 같은 다른 공통점으로 같이 움직임). 그래서 이 하한은 회계기준만을 근거로 둔다.
+- 높음 경계: 진짜 동종·경쟁 기업은 시장 효과를 뺀 주가가 같이 움직인다(Lee·Ma·Wang 2015 JFE, Kaustia·Rantala 2021 JFQA, Cohen·Frazzini 2008 JF). `scripts/calibrate_overlap.py`로 T1 100종목의 잔차 수익률 상관(2023-10-23–2026-12-03)을 구했다. 겹침 비중이 있는 63쌍에서 경계를 10–90%로 옮겨 가며 맞춘 결과는 아래와 같다.
+  - 최적 경계: 일간과 주간 모두 **52%**이고, 경계 위아래 상관 차이는 +0.18–0.19다.
+  - 부트스트랩 90% 구간: 일간 35–57%, 주간 32–57%.
+  - 이 구간에서 "본업의 과반"으로 설명되는 50%를 골랐다.
+  - 50% 위에서는 두 번째 경계가 나오지 않았고, 10%·20%·30% 경계는 설명력이 같았다.
+- 판정 자체의 확인: 잔차 상관 중앙값은 accept(E1 0.54, E2 0.56)가 R1(0.18)·R3(0.18)·전체 4,950쌍(0.06)보다 크고, 전체 쌍의 상위 2.05%(0.45)보다도 높다. 문헌 조사와 산출 과정은 #142에 정리했다.
 
 `product_similarity`는 후보를 뽑을 때 쓴 자동 점수라 노출·판정에 쓰지 않는다(기획서 v1.3).
 
@@ -308,7 +325,7 @@ python -m pytest ontology/seed/tests -q   # 재생성 일치 · 노출 규칙 ·
 | v0.5 | 2026-11-10 | 수경 섹터 중앙값으로 SENSITIVE_TO weight 채움(활성 20개, 출처·기간·as_of·종목 수·`weight_frequency`), `DRAM_PRICE`→`DRAM_EXPORT_PRICE`(ECOS 402Y016) 교체·활성화, 금리 엣지 섹터당 1개 검사 추가, `sign_check`·`weight_low_n` 필드, `weight_status`를 filled / not_available로 정리 (SENSITIVE_TO 활성 20·비활성 8, IMPACTS 활성 6·비활성 9) |
 | v0.6 | 2026-11-22 | 태은 리뷰 반영. 모든 노드·엣지에 `status`·`reviewed`, 노출 = active + reviewed. 엣지 공통 필드(`relation`·`src`·`dst`·`source`·`method`·`as_of`·`valid_from`·`valid_to`·`evidence_ids`), IMPACTS 방향은 `direction`. Claude 초안 엣지·이슈는 `draft`, SENSITIVE_TO mismatch 4·near_zero 5는 `needs_review`(노출 11개). 노드 초안 속성은 `draft_fields`. 섹터 이름 WICS, `valid_until`→`valid_to`, `weight_low_n` bool, `W_N` 검증. 원본 JSON 하나(`ontology_seed.json`)·손으로 쓴 로더·pytest |
 | v0.11 | 2026-11-23 | ISSUE 근거 연결 경로. `scripts/issue_evidence_candidates.py`가 이슈별로 노출도 높은 종목 3개에서 "이름 + 메모"로 문서를 검색해 후보를 뽑고(본문이 들어가 git 밖에 저장), 사람이 고른 chunk_id만 `issue_evidence.csv`에 적으면 시드가 `evidence_chunk_ids`·`valid_from`(가장 이른 게시일, 임시 규칙)을 채운다. `valid_from`은 이슈 시작일이 아니라 **수집 기간 안 첫 근거일**이다(뉴스 8/20·공시 8/11부터, 리포트 최근 약 1년). 후보를 뽑을 때 쓴 `--as-of`는 후보 파일 머리에 남는다. 검색어는 이슈 이름 + 핵심 키워드(`ISSUE_KEYWORDS`), 뉴스·리포트 따로. CSV를 채운 뒤 `--verify`로 chunk_id·날짜를 DB와 대조한다. 자동 연결은 하지 않는다(#61). 근거를 붙여도 `reviewed`는 그대로(노드 검수는 따로). 첫 연결은 유민이 2026-11-24에 고른 48개(이슈 21개, 이슈당 2~3개, 리포트·뉴스 섞음). 비운 5개: `ISS_RATE_CUT_NIM`·`ISS_TRADING_VOLUME_BOOM`·`ISS_FREIGHT_NORMALIZATION`은 수집된 근거가 이슈 방향과 반대(NIM 하락 원인은 대출 경쟁·조달비용이고 금리는 상승 전망, 거래대금은 감소, 운임은 강세)라 이름을 다시 정한 뒤 연결, `ISS_PF_CREDIT_RISK`·`ISS_GOVERNANCE_REFORM`은 맞는 문서가 후보에 없음. `ISS_SEMI_EXPORT_CONTROL`·`ISS_PHARMA_US_TARIFF`는 근거 1개뿐 |
-| v0.13 | 2026-12-09 | COMPETES_WITH 223개 추가(기획서 v1.3 · #142). `competitor_review.csv` 판정을 시드가 읽어 accept 65 → `active`, reject 158 → `rejected`. 엣지 필드 `overlap`·`overlap_products`·`evidence_ids`·`product_similarity`·`reason_code`·`note`. 판정 규칙(E1·E2, R1–R5)과 겹침 3단계 기준은 6절. 근거는 KIND 주요제품·`holding_type`·수집 문서 조각·DART 2025 사업보고서. `meta.spec`을 기획서 v1.3으로, `not_included`를 T1 밖·해외 경쟁사로 바꿈 |
+| v0.13 | 2026-12-09 | COMPETES_WITH 223개 추가(기획서 v1.3 · #142). `competitor_review.csv` 판정을 시드가 읽어 accept 65 → `active`, reject 158 → `rejected`. 엣지 필드 `overlap`·`src_share_pct`·`dst_share_pct`·`overlap_products`·`evidence_ids`·`product_similarity`·`reason_code`·`note`. 판정 규칙(E1·E2, R1–R5)과 겹침 2단계 기준(작은 쪽 비중 50%·10%, `scripts/calibrate_overlap.py`)은 6절. 근거는 KIND 주요제품·`holding_type`·수집 문서 조각·DART 2025 사업보고서. `meta.spec`을 기획서 v1.3으로, `not_included`를 T1 밖·해외 경쟁사로 바꿈 |
 | v0.12 | 2026-11-24 | v0.11에서 비운 이슈 정리. 근거가 이슈 방향과 반대였던 3개를 수집된 근거에 맞춰 다시 정의: `ISS_RATE_CUT_NIM`→`ISS_BANK_NIM_SQUEEZE`(은행 NIM 하락, 원인은 대출 경쟁·조달비용, type macro→industry), `ISS_TRADING_VOLUME_BOOM`→`ISS_TRADING_VOLUME_DROP`(거래대금 감소, positive→negative), `ISS_FREIGHT_NORMALIZATION`→`ISS_FREIGHT_SUPPLY_SHOCK`(중동 분쟁·운하 제약에 따른 운임 강세, negative→positive, cyclical→event_driven). `ISS_GOVERNANCE_REFORM`은 상법 개정을 다룬 문서가 수집 기간에 없어, 문서가 실제로 다루는 `ISS_HOLDCO_DISCOUNT`(지주사 할인 축소)로 바꿈. BENEFITS/HURTS 대상 종목과 강도는 그대로(관계 종류만 극성에 따라 바뀜). 네 이슈에 유민이 고른 근거 12개 추가(총 60개, 이슈 25개). `ISS_PF_CREDIT_RISK`는 검색어 3개·대상 종목 확대(증권·은행 4곳)로 다시 찾아도 PF를 다룬 문서가 없어 비워 둠(다음 수집 때 재검색) |
 | v0.10 | 2026-11-23 | 종목 → 매크로 SENSITIVE_TO 값을 손으로 옮긴 표(`CO_SENS`·`CO_P`) 대신 `ontology_sensitivity_inputs`(#67) 2026-11-23 스냅샷 CSV(`sensitivity_inputs_2026-11-23.csv`, `scripts/export_sensitivity_inputs.py`)에서 읽음. ADR 0011 기준 4개를 코드로 판정(`co_failed_criteria`), 못 넘으면 `needs_review`(`review_reason`에 실패 기준). 가설 목록은 `scripts/co_hypotheses.py`. `method`는 표 값(`partial_corr_daily_kospi` 등), 신뢰구간·p값은 반올림 전 값으로 바뀜. 판정 결과는 10개 모두 그대로 active |
 | v0.9 | 2026-11-23 | 종목 → 매크로 SENSITIVE_TO 10개(#56). 기준: 확실 + |값| ≥ 0.10 + 가설 부호 일치 + 가설 엣지끼리 BH q < 0.05. `weight_p_value`·`weight_q_value_hypothesis`·`weight_q_value_all`. 로더 `company_sensitivities`. 노출 SENSITIVE_TO 8 → 18 |

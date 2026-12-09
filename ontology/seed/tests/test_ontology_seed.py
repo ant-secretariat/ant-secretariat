@@ -287,11 +287,29 @@ def test_competes_with_follows_review_and_exposure_rule():
     assert all(e["status"] != "rejected" for e in o.edges("competes_with", include_draft=True))
     for e in allw:
         assert e["src"] < e["dst"] and e["src_type"] == e["dst_type"] == "COMPANY"  # 작은 코드 → 큰 코드 한 방향
+        known = [p for p in (e["src_share_pct"], e["dst_share_pct"]) if p is not None]
         if e["status"] == "active":
-            assert e["reason_code"] in ("E1", "E2") and e["overlap"] in ("높음", "중간", "낮음") and e["evidence_ids"]
+            assert e["reason_code"] in ("E1", "E2") and e["overlap"] in ("높음", "중간") and e["evidence_ids"]
+            if len(known) == 2:  # 겹침 = 작은 쪽 비중: 50% 이상 높음, 10–50% 중간
+                assert e["overlap"] == ("높음" if min(known) >= 50 else "중간") and min(known) >= 10
         else:
             assert e["status"] == "rejected" and e["reason_code"] in ("R1", "R2", "R3", "R4", "R5") and e["overlap"] is None
     pair = {(e["src"], e["dst"]): e for e in allw}
+    assert [e["overlap"] for e in allw if e["status"] == "active"].count("높음") == 48
     assert pair[("000660", "005930")]["overlap"] == "중간"          # SK하이닉스·삼성전자: 삼성전자 DS 39%
+    assert pair[("000660", "005930")]["dst_share_pct"] == 39.0      # 비중은 src·dst 방향으로 저장
+    assert pair[("028050", "047040")]["overlap"] == "중간"          # 대우건설 플랜트 10.4%: 낮음 등급은 없앰
     assert pair[("011070", "353200")]["reason_code"] == "R4"        # LG이노텍 패키지 7.9%
     assert pair[("047810", "272210")]["reason_code"] == "R2"        # 한화시스템 → KAI 장비 공급
+
+
+def test_calibrate_overlap_finds_single_break():
+    """겹침 경계 보정: 경계 위에서만 상관이 오르는 자료면 그 경계를 찾고, 잔차는 시장 효과를 뺀다."""
+    import numpy as np
+    from calibrate_overlap import best_break, residuals
+    overlap = np.arange(11, 100, 2, dtype=float)  # 49 다음이 51이라 경계 50이 처음 나뉘는 값
+    corr = np.where(overlap >= 50, 0.55, 0.35) + np.linspace(-0.01, 0.01, len(overlap))
+    t, r2, effect = best_break(overlap, corr, np.zeros(len(overlap)))
+    assert t == 50 and r2 > 0.9 and abs(effect - 0.2) < 0.02
+    market = np.sin(np.arange(100.0))
+    assert np.allclose(residuals(2 * market + 0.1, market), 0, atol=1e-9)
